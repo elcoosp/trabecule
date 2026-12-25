@@ -5,7 +5,7 @@
   "language": "blood",
   "toolchain": "0.0.23",
   "license": "MIT OR Apache-2.0",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "tags": [
     "ann",
     "vector-search",
@@ -25,7 +25,9 @@
     "HNSW (hnswlib algorithm) on flat SoA vectors and a reusable slot arena",
     "L2 / inner-product / cosine distance on blas.Blas (blas.Ref) plus std.simd f32x8 kernels",
     "graph degree invariant proved exhaustively with pkg/verify, mutation gate caught by verify.breaks",
-    "IVF built on pkg/kmeans, SQ8 scalar quantization with exact rerank, deterministic content-addressed snapshots",
+    "IVF built on pkg/kmeans, SQ8 and product quantization (PQ) with exact rerank, deterministic content-addressed snapshots",
+    "filtered ANN traversal with allow-list predicates, RRF hybrid fusion, ColBERT MaxSim rerank",
+    "gguf tensor and arrow column ingest, mmap snapshots, and a wasm32-wasip1 search probe",
     "warm search_into proven zero heap allocation with @budget(max_heap_allocs: 0)",
     "zero unsafe, zero FFI, no garbage collector"
   ]

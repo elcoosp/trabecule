@@ -19,6 +19,16 @@ Every claim names its evidence. Anything without a measured evidence line is lis
 | SQ8 uses 1 byte/dimension (4x smaller than f32) and rerank recovers the exact top-10 on 200x16 | `quant_tests.blood` | native |
 | IVF built on `pkg/kmeans` equals brute force at `nprobe == nlist`; deterministic per seed | `ivf_tests.blood` | native, `PoolTasks` |
 | Snapshot round-trips byte-identically, digest refuses a flipped byte, disk round-trip works | `store_tests.blood` | native |
+| PQ on `pkg/kmeans` compresses to 8 B/vector (dim 32) with ADC recall@10 0.86 and rerank top-50 recall@10 1.00 | `pq_tests.blood` (400 SplitMix64 vectors, 8 subspaces, 256 centroids, 20 queries) | native, `PoolTasks` |
+| PQ codes are seed-deterministic | `pq_tests.blood` | native |
+| Filtered HNSW returns only allowed ids and recall@5 1.0 vs the exact filtered scan (120-node dim-8, 25% allow-list, ef 64) | `filter_tests.blood` | native |
+| RRF fusion and ColBERT MaxSim match hand-worked values | `filter_tests.blood` | native |
+| `gguf_matrix` reads f32 tensors via `pkg/gguf`; `arrow_vectors` reads FixedSizeList/List/LargeList Float32 columns via `pkg/arrow`; non-f32 / malformed inputs refused | `loaders_tests.blood` (6 tests) | native |
+| mmap snapshot path (`map_bytes` + `load_mapped` over `std.ReadMap`) rebuilds an index | `loaders_tests.blood` | native |
+| wasm32-wasip1 build of the HNSW search probe is 30091 bytes and exits 0 under Node WASI | `wasm/README.md` (commands + observed output) | wasm32-wasip1, Node v26.15.0 |
+| wasm32-unknown-unknown build of the same probe succeeds | `wasm/README.md` | wasm32-unknown-unknown |
+| obs ledger rows format as JSON lines; percentile / recall_mean / SLO behave on known inputs | `obs_tests.blood` (6 tests) | native |
+| `bench/run.blood` runs a seeded corpus through HNSW and prints/writes ledger lines | `bench/run.blood` run output (W7 report) | native |
 | Tombstoned ids never reappear and the graph stays navigable | `hnsw_tests.blood` | native |
 | The README five-line DX compiles and runs | `hnsw_tests.blood` `dx:` test | native |
 
@@ -26,13 +36,12 @@ Every claim names its evidence. Anything without a measured evidence line is lis
 
 - recall@10 >= 0.99 on SIFT1M / GloVe (dataset not present; needs a loader and the W7 ledger).
 - QPS parity with hnswlib / USearch at equal recall (no differential benchmark yet).
-- WASM on-device search and wasm size budget (not built).
-- Filtered ANN with predicate pushdown / ACORN traversal, hybrid sparse+dense, ColBERT MaxSim.
-- PQ / OPQ and IVF-PQ rerank pipeline.
+- OPQ (no orthogonal-transform optimizer in `pkg/kmeans`) and IVF-PQ.
 - Parallel HNSW build scaling.
-- Cross-host (Linux x86_64, wasm) golden byte-identity.
+- Cross-host (Linux x86_64) golden byte-identity and the CI workflow's first observed run.
 - `pkg/verify` proof on a full-size HNSW graph (the model covers the 3-node link rule; the
   full graph is gated by runtime `validate()` plus recall measurements).
+- Browser-side wasm execution (the probe was run under Node WASI, not in a browser page).
 
 ## Measured environment
 

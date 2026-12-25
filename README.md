@@ -23,9 +23,14 @@ itself), no `unsafe`, no FFI, no garbage collector. The `dx:` test in
 | IVF | [ivf.blood](ivf.blood) | `pkg/kmeans` centroids, flat inverted lists, `nprobe` search |
 | Store | [store.blood](store.blood) | `TRAB v1` snapshot, BLAKE3 content address, deterministic rebuild |
 | Proofs | [verify_model_tests.blood](verify_model_tests.blood) | `pkg/verify` exhaustive proof of the link-degree invariant + caught mutant |
+| PQ | [pq.blood](pq.blood) | product quantization on `pkg/kmeans`, ADC distance tables, rerank |
+| Filter | [filter.blood](filter.blood) | allow-list filtered traversal, tag filter, RRF hybrid fusion, ColBERT MaxSim |
+| Loaders | [loaders.blood](loaders.blood) | `pkg/gguf` f32 tensors, `pkg/arrow` float columns, mmap snapshots |
+| WASM | [wasm/README.md](wasm/README.md) | 30 KB wasm32-wasip1 search probe (Node WASI exit 0) |
+| Ledger | [obs.blood](obs.blood), [bench/run.blood](bench/run.blood) | typed ledger rows, percentile/recall/SLO, bench entry writing `bench/ledger.jsonl` |
 
-Not shipped yet, and never claimed: filtered ANN / ColBERT MaxSim, WASM on-device build,
-PQ/OPQ, parallel build, SIFT1M numbers. See [ROADMAP.md](ROADMAP.md) and [STATUS.md](STATUS.md).
+Not shipped yet, and never claimed: SIFT1M numbers, differential vs hnswlib/USearch, OPQ,
+IVF-PQ, parallel build. See [ROADMAP.md](ROADMAP.md) and [STATUS.md](STATUS.md).
 
 ## Use it
 

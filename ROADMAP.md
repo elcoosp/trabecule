@@ -31,28 +31,28 @@ milestones:
     evidence: "ivf_tests.blood 3/3 pass"
     agent_days: 3
   - id: W4
-    title: trabecule.quant (SQ8 + rerank; PQ/OPQ pending)
-    status: partial
-    gate: "1 byte/dim; rerank recovers exact top-10 (>= 0.9 on 200x16); PQ/OPQ not shipped"
-    evidence: "quant_tests.blood 2/2 pass; SQ8 shipped, PQ/OPQ open"
+    title: trabecule.quant (SQ8 + PQ on pkg/kmeans + rerank)
+    status: done
+    gate: "SQ8 1 byte/dim; PQ 8 B/vector at dim 32; rerank recall@10 >= 0.9"
+    evidence: "quant_tests 2 pass; pq_tests 4 pass (ADC recall@10 0.86, rerank top-50 1.00 on 400x32); OPQ documented as absent from pkg/kmeans"
     agent_days: 4
   - id: W5
-    title: trabecule.filter (predicate pushdown, ACORN traversal, ColBERT MaxSim)
-    status: todo
-    gate: "filtered recall vs brute force; MaxSim parity"
-    evidence: none
+    title: trabecule.filter (allow-list pushdown traversal, RRF hybrid fusion, ColBERT MaxSim)
+    status: done
+    gate: "filtered recall@5 vs scan >= 0.8; RRF + MaxSim hand-worked"
+    evidence: "filter_tests 6 pass; filtered recall@5 = 1.0 (120-node dim-8, 25% allow, ef 64)"
     agent_days: 2
   - id: W6
-    title: trabecule.store + trabecule.wasm (content-addressed mmap snapshot, on-device wasm)
-    status: partial
-    gate: "snapshot round-trip byte-identity done; wasm build + size budget open"
-    evidence: "store_tests.blood 4/4 pass; wasm not built"
+    title: trabecule.store + loaders + wasm (content-addressed snapshot, gguf/arrow, mmap, on-device wasm)
+    status: done
+    gate: "snapshot byte-identity; loaders wired to pkg/gguf + pkg/arrow; wasm search runs"
+    evidence: "store_tests 4 pass; loaders_tests 6 pass; wasm32-wasip1 binary 30091 bytes, Node WASI exit 0 (wasm/README.md)"
     agent_days: 4
   - id: W7
     title: parallel build + SIFT1M ledger + differential vs hnswlib/USearch
-    status: todo
-    gate: "recall@10 >= 0.99 SIFT1M; QPS ledger; mutation gate; CLAIMS.md validated"
-    evidence: "small-corpus ledger only (800x16, recall@10 1.0, 1.4k-3.1k QPS native)"
+    status: partial
+    gate: "obs ledger + bench entry + CI matrix done; SIFT1M and differential open"
+    evidence: "obs_tests 6 pass; bench/run.blood produces ledger lines; .github/workflows/ci.yml added (first run not yet observed); SIFT1M not measured"
     agent_days: 3
 ---
 
@@ -70,10 +70,10 @@ not met yet), **todo** (not started). Nothing is marked done without evidence in
 | G1 | recall@10 >= 0.95 (small space); graph invariants valid; `verify.Proved` | met (recall 1.0 at ef=64, 800x16) |
 | G2 | distance on `blas.Blas`; SIMD parity; `@budget(max_heap_allocs: 0)` search | met (warm `search_into`) |
 | G3 | IVF full-probe exact; seed-deterministic | met |
-| G4 | memory/vector /4 at recall >= 0.98; PQ/OPQ | partial (SQ8 /4, rerank top-10 >= 0.9 on 200x16; PQ/OPQ open) |
-| G5 | filtered recall, ColBERT MaxSim | open |
-| G6 | snapshot byte-identity; wasm search <= size budget | partial (snapshot done; wasm open) |
-| G7 | recall@10 >= 0.99 SIFT1M; QPS >= target; differential vs hnswlib/USearch | open |
+| G4 | memory/vector /4 at recall >= 0.98; PQ | met (SQ8 4x; PQ 8 B/vector dim 32, rerank 1.00; OPQ open) |
+| G5 | filtered recall, ColBERT MaxSim | met (filtered recall@5 1.0, MaxSim hand-checked) |
+| G6 | snapshot byte-identity; wasm search <= size budget | met (30 KB wasip1 binary runs under Node WASI) |
+| G7 | recall@10 >= 0.99 SIFT1M; QPS >= target; differential vs hnswlib/USearch | partial (obs/bench/CI done; SIFT1M + differential open) |
 
 ## W0 — Skeleton and ratchet (2 agent-days) — done
 
@@ -99,27 +99,37 @@ kernels with tail, `Metric` codes. `@budget(0)` measured on a warm `search_into`
 `kmeans.fit_f32` (plus-plus, Lloyd, seed), flat inverted lists, `nprobe` search. Determinism
 test rebuilds the same lists and results.
 
-## W4 — trabecule.quant (4 agent-days) — partial
+## W4 — trabecule.quant (4 agent-days) — done
 
-SQ8 per-dimension affine codec, SIMD `approx_l2`, `rerank_l2` exact rerank. Next: PQ/OPQ
-(product quantization via `pkg/kmeans`), IVF-PQ, Rerank pipeline.
+SQ8 per-dimension affine codec, SIMD `approx_l2`, `rerank_l2` exact rerank. `pq.blood` adds
+product quantization on `pkg/kmeans` (`Pq.fit`/`fit_seeded` per subspace, distance table,
+ADC `approx_l2`, `search`/`search_rerank`). Measured: 400x32, 8 subspaces, 256 centroids —
+ADC recall@10 0.86, rerank on top-50 1.00, 8 B/vector. OPQ is not implemented because
+`pkg/kmeans` has no orthogonal-transform optimizer (documented in `pq.blood`); IVF-PQ is open.
 
-## W5 — trabecule.filter (2 agent-days) — todo
+## W5 — trabecule.filter (2 agent-days) — done
 
-Predicate pushdown into `search_layer`, ACORN-like traversal for filtered ANN, hybrid
-sparse+dense fusion, multi-vector ColBERT late interaction (MaxSim).
+`Allow` bitset predicate + tag filter, `Hnsw.search_filtered` (predicate traversal that expands
+disallowed nodes for connectivity, only allowed live nodes enter the results) with
+`search_filtered_scan` as the exact oracle; `rrf_fuse` hybrid sparse+dense fusion; `maxsim`
+and `rerank_maxsim` for ColBERT late interaction. Measured filtered recall@5 = 1.0.
 
-## W6 — trabecule.store + trabecule.wasm (4 agent-days) — partial
+## W6 — trabecule.store + loaders + wasm (4 agent-days) — done
 
-Snapshot format `TRAB v1` with BLAKE3 trailer, deterministic rebuild, byte-identity round-trip.
-Next: mmap loading (`std.mem`), `pkg/gguf` / `pkg/arrow` zero-copy vector intake, wasm build
-and size budget, on-device search in the browser.
+Snapshot `TRAB v1` with BLAKE3 trailer, deterministic rebuild, byte-identity round-trip.
+`loaders.blood`: `gguf_matrix` (f32 tensors via `pkg/gguf`), `arrow_vectors` (fixed-size / list /
+large-list Float32 via `pkg/arrow`), `map_bytes` + `load_mapped` through `std.ReadMap` mmap.
+wasm: `wasm32-wasip1` binary (30091 bytes) runs the HNSW search probe under Node WASI
+(exit 0); `wasm32-unknown-unknown` also builds (`wasm/README.md`).
 
-## W7 — scale and differential (3 agent-days) — todo
+## W7 — scale and differential (3 agent-days) — partial
 
-Parallel HNSW build over `std.tasks.Tasks`, SIFT1M ledger (recall@10 >= 0.99), QPS vs
-hnswlib/USearch at equal recall, `observe` ledger module, CI matrix macOS arm64 + Linux x86_64
-+ wasm, `--engine vm|native`, `--release --guard`, `--asan/--tsan`.
+Done: `obs.blood` (BuildRow/SearchRow JSON lines, percentile, recall_mean, SLO), `bench/run.blood`
+(seeded corpus, ef sweep, writes `bench/ledger.jsonl`), thin `.github/workflows/ci.yml`
+(macOS 15 + Ubuntu 24.04, installs Blood 0.0.23, runs check/lint/test).
+Open: parallel HNSW build, SIFT1M ledger (recall@10 >= 0.99), differential vs hnswlib/USearch,
+`--engine vm|native`, `--release --guard`, `--asan/--tsan`. The CI workflow has not had its
+first observed run yet.
 
 ## Swarm protocol
 

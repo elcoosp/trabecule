@@ -34,15 +34,21 @@ hnsw.blood       Hnsw: flat SoA graph, slot arena for links, greedy + beam searc
 quant.blood      Scalar8: per-dimension affine SQ8 codec + full-precision rerank_l2()
 ivf.blood        Ivf: pkg/kmeans centroids, flat inverted lists, nprobe search
 store.blood      to_bytes / from_bytes / content_hash / save / load (magic TRAB v1, BLAKE3 trailer)
+pq.blood         Pq: product quantization on pkg/kmeans, ADC tables, rerank search
+filter.blood     Allow predicate bitset, filtered HNSW traversal, RRF fusion, ColBERT MaxSim
+loaders.blood    gguf_matrix (pkg/gguf), arrow_vectors (pkg/arrow), map_bytes/load_mapped (std.ReadMap)
+obs.blood        BuildRow/SearchRow ledger rows (JSON lines), percentile, recall_mean, SLO
+bench/run.blood  seeded bench entry that prints and writes bench/ledger.jsonl
+wasm/            wasm32-wasip1 search probe + build/run recipe
 *_tests.blood    unit + integration + budget + model gates (sibling naming convention)
 ledger_tests.blood  measured recall@k / QPS ledger (prints JSON lines)
 ```
 
 The design vocabulary from the mission maps 1:1 onto these files: `trabecule.metric`,
-`trabecule.hnsw`, `trabecule.ivf`, `trabecule.quant`, `trabecule.store`, plus the verification
-model (`verify_model_tests.blood`) and the ledger (`ledger_tests.blood`). `trabecule.filter`
-(filtered ANN, ColBERT MaxSim), `trabecule.wasm` and `trabecule.obs` are planned in
-[ROADMAP.md](ROADMAP.md) and not shipped in v0.1.0 — they are called out as open, never claimed.
+`trabecule.hnsw`, `trabecule.ivf`, `trabecule.quant` (+ `pq.blood`), `trabecule.filter`,
+`trabecule.store` (+ `loaders.blood`), `trabecule.obs` (`obs.blood`), `trabecule.wasm`
+(`wasm/`), plus the verification model (`verify_model_tests.blood`) and the ledger
+(`ledger_tests.blood`, `bench/run.blood`).
 
 ## 3. HNSW design (hnsw.blood)
 
@@ -142,12 +148,36 @@ byte-for-byte (`store_tests.blood`), and `content_hash` is the address of that p
 - **Format gates.** Digest refusal on a flipped byte, byte-identity round-trip, disk round-trip
   through `TempDir`.
 
-## 9. What is NOT here yet (honest gaps)
+## 9. Filtering, PQ, loaders, wasm, obs (v0.2.0)
 
-- `trabecule.filter` (filtered ANN, hybrid sparse+dense, ColBERT MaxSim) — W5, not shipped.
-- `trabecule.wasm` (on-device browser index) — W6, not shipped. Nothing in the code claims it.
-- PQ / OPQ quantization, rerank pipeline on top of IVF-PQ — W4, not shipped (SQ8 is).
-- Parallel HNSW build inside the index (neighbours insert) — W7; `pkg/kmeans` parallelism is used
-  by IVF today.
-- `gguf` / `arrow` loaders — W6, not shipped.
-- Differential benchmark vs hnswlib / USearch and SIFT1M numbers — W7, not measured yet.
+- **filter.blood** — `Allow` bitset over node indices (`all`, `none`, `set`, `has`, `count`,
+  `from_tags`). `Hnsw.search_filtered` descends greedily to layer 1, then runs a layer-0 beam
+  that expands disallowed nodes for connectivity while only allowed live nodes enter the result
+  heap. `search_filtered_scan` is the exact oracle. `rrf_fuse` blends a dense `[Hit]` list with
+  a sparse `(ids, scores)` list by reciprocal rank (`1/(rrf_k + rank)`, higher = better).
+  `maxsim` / `rerank_maxsim` implement ColBERT late interaction (sum over query tokens of the
+  max dot over doc tokens, `dot_simd`).
+- **pq.blood** — `Pq.fit`/`fit_seeded` runs `kmeans.fit_f32` per subspace (Lloyd, PlusPlus,
+  seed), stores codebooks and one `u8` code per subspace, builds a per-query ADC squared-L2
+  distance table (`l2_sq_simd`) and searches with `search` or `search_rerank` (exact rerank via
+  `rerank_l2`). OPQ is absent because `pkg/kmeans` has no orthogonal-transform optimizer.
+- **loaders.blood** — `gguf_matrix` (f32 tensor via `pkg/gguf`), `arrow_vectors` (FixedSizeList,
+  List, LargeList of Float32 via `pkg/arrow`), `map_bytes` / `load_mapped` (mmap through
+  `std.ReadMap`; the mapping is closed after the rebuild).
+- **wasm/** — `search.blood.example` builds a tiny index and searches it;
+  `blood build --target wasm32-wasip1` yields a 30091-byte binary that exits 0 under Node WASI;
+  `wasm32-unknown-unknown` also builds. The probe is `.example` so a package-level `main` does
+  not disturb lint reachability.
+- **obs.blood / bench/run.blood** — typed `BuildRow` / `SearchRow` JSON lines, `percentile`,
+  `recall_mean`, `Slo.meets`; the bench entry runs a seeded corpus sweep and writes
+  `bench/ledger.jsonl`.
+
+## 10. What is NOT here yet (honest gaps)
+
+- SIFT1M / GloVe recall@10 numbers and a differential benchmark vs hnswlib / USearch (W7).
+- OPQ and IVF-PQ.
+- Parallel HNSW build inside the index (neighbours insert); `pkg/kmeans` parallelism is used by
+  IVF and PQ today.
+- Browser-side wasm execution (probe verified under Node WASI only), and the CI workflow's
+  first observed run.
+- Byte-identity goldens on Linux x86_64 (measured on macOS arm64 only).
