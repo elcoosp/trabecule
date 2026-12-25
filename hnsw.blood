@@ -1,0 +1,762 @@
+/// `trabecule` HNSW: the canonical hnswlib algorithm over flat SoA buffers. Nodes live in
+/// `vectors` (row-major `n * dim`), levels in `levels`, and every node-layer adjacency list is a
+/// singly linked list of reused slots (`slot_to`/`slot_next`/`slot_free`) — one arena, no GC.
+/// Distances run on `blas.Blas` through [[Metric]].
+namespace trabecule
+
+/// Sentinel for "no node", "no head" or "no slot".
+pub const NONE: u32 = 4294967295u32
+
+/// Highest level a node may draw; `M = 16` makes level 15 unreachable for realistic sizes.
+pub const LEVEL_CAP: u64 = 16u64
+
+/// Build knobs for [[Hnsw.new]].
+@derive(Eq, Show, Copy)
+pub struct Config {
+    pub dim: u64
+    pub metric: Metric = .L2
+    pub m: u64 = 16
+    pub ef_construction: u64 = 200
+    pub seed: u64 = 0
+}
+
+/// One neighbour of a query: the caller's `id` and the lower-is-better `score`.
+@derive(Eq, Show, Copy)
+pub struct Hit {
+    pub id: u64
+    pub score: f32
+}
+
+/// Why an index call was refused.
+@derive(Eq, Show, Copy)
+pub enum HnswError {
+    DimMismatch { expected: u64, actual: u64 }
+    BadConfig
+    Blas
+}
+
+/// The HNSW graph. Fields stay private: `insert`, `search`, `remove` and `validate` are the API.
+pub struct Hnsw {
+    priv cfg: Config
+    priv dim: u64
+    priv metric: Metric
+    priv m: u64
+    priv max_m0: u64
+    priv ef_construction: u64
+    priv mult: f64
+    priv vectors: Vec<f32>
+    priv ids: Vec<u64>
+    priv levels: Vec<u8>
+    priv deleted: Vec<u8>
+    priv entry: Option<u32>
+    priv max_level: u64
+    priv head0: Vec<u32>
+    priv up_base: Vec<u32>
+    priv up_heads: Vec<u32>
+    priv slot_to: Vec<u32>
+    priv slot_next: Vec<u32>
+    priv slot_free: Vec<u32>
+    priv rng: u64
+    priv visits: Vec<u32>
+    priv stamp: u32
+    priv ch_id: Vec<u32>
+    priv ch_d: Vec<f32>
+    priv rh_id: Vec<u32>
+    priv rh_d: Vec<f32>
+    priv sc_id: Vec<u32>
+    priv sc_d: Vec<f32>
+    priv ord: Vec<u32>
+}
+
+@overflow(wrap)
+priv fn mix(x: u64) -> u64 {
+    x ^ (x >> 30u64) * 0xbf58476d1ce4e5b9u64
+}
+
+@overflow(wrap)
+priv fn splitmix_next(state: u64) -> (u64, u64) {
+    let s = state + 0x9e3779b97f4a7c15u64
+    let z = mix(mix(s) ^ 0u64)
+    (s, z)
+}
+
+/// A fresh, empty index `cfg`.
+pub fn Hnsw.new(cfg: Config) -> Hnsw fails { HnswError } {
+    if cfg.dim == 0u64 || cfg.m < 2u64 || cfg.ef_construction == 0u64 { fail HnswError.BadConfig }
+    Hnsw {
+        cfg: cfg,
+        dim: cfg.dim,
+        metric: cfg.metric,
+        m: cfg.m,
+        max_m0: cfg.m * 2u64,
+        ef_construction: cfg.ef_construction,
+        mult: 1.0f64 / std.f64.ln(cfg.m.to_f64()),
+        vectors: Vec.new(),
+        ids: Vec.new(),
+        levels: Vec.new(),
+        deleted: Vec.new(),
+        entry: Option.None,
+        max_level: 0u64,
+        head0: Vec.new(),
+        up_base: Vec.new(),
+        up_heads: Vec.new(),
+        slot_to: Vec.new(),
+        slot_next: Vec.new(),
+        slot_free: Vec.new(),
+        rng: cfg.seed ^ 0x2545F4914F6CDD1Du64,
+        visits: Vec.new(),
+        stamp: 0u32,
+        ch_id: Vec.new(),
+        ch_d: Vec.new(),
+        rh_id: Vec.new(),
+        rh_d: Vec.new(),
+        sc_id: Vec.new(),
+        sc_d: Vec.new(),
+        ord: Vec.new(),
+    }
+}
+
+pub fn Hnsw.len(h: Hnsw) -> u64 {
+    h.ids.len()
+}
+
+pub fn Hnsw.dim(h: Hnsw) -> u64 {
+    h.dim
+}
+
+pub fn Hnsw.metric(h: Hnsw) -> Metric {
+    h.metric
+}
+
+pub fn Hnsw.config(h: Hnsw) -> Config {
+    h.cfg
+}
+
+pub fn Hnsw.max_level(h: Hnsw) -> u64 {
+    h.max_level
+}
+
+/// Row `i` of the vector SoA, borrowed for the duration of one call.
+pub fn Hnsw.vector(h: Hnsw, i: u64) -> [f32] from { h } {
+    let base = i * h.dim
+    h.vectors.view_of()[base..base + h.dim]
+}
+
+pub fn Hnsw.id_at(h: Hnsw, i: u64) -> u64 {
+    h.ids[i]
+}
+
+pub fn Hnsw.is_deleted(h: Hnsw, i: u64) -> bool {
+    h.deleted[i] != 0u8
+}
+
+pub fn Hnsw.level_of(h: Hnsw, i: u64) -> u64 {
+    h.levels[i].to_u64()
+}
+
+/// One node-layer's head slot (`NONE` for a node absent at `layer`).
+pub fn Hnsw.head(h: Hnsw, node: u32, layer: u64) -> u32 {
+    if layer == 0u64 { return h.head0[node.to_u64()] }
+    if layer > h.levels[node.to_u64()].to_u64() { return NONE }
+    let base = h.up_base[node.to_u64()]
+    if base == NONE { return NONE }
+    h.up_heads[(base.to_u64() + layer - 1u64)]
+}
+
+/// Degree of `node` at `layer`, walking its slot list.
+pub fn Hnsw.degree(h: Hnsw, node: u32, layer: u64) -> u64 {
+    let n: u64 = 0
+    let s = h.head(node, layer)
+    while s != NONE {
+        n += 1u64
+        s = h.slot_next[s.to_u64()]
+    }
+    n
+}
+
+/// Appends `nb` to `node`'s list at `layer`. No duplicate check (callers check first).
+priv fn link_push(mut h: Hnsw, node: u32, layer: u64, nb: u32) {
+    let old = h.head(node, layer)
+    let s = if h.slot_free.len() > 0u64 {
+        let f = h.slot_free.pop() ?? 0u32
+        h.slot_to[f.to_u64()] = nb
+        h.slot_next[f.to_u64()] = old
+        f
+    } else {
+        h.slot_to.push(nb)
+        h.slot_next.push(old)
+        (h.slot_to.len() - 1u64).to_u32()
+    }
+    if layer == 0u64 {
+        h.head0[node.to_u64()] = s
+    } else {
+        let base = h.up_base[node.to_u64()]
+        h.up_heads[(base.to_u64() + layer - 1u64)] = s
+    }
+}
+
+/// Replaces `node`'s list at `layer` with `ids`, recycling the old slots.
+priv fn link_set(mut h: Hnsw, node: u32, layer: u64, ids: [u32]) {
+    let s = h.head(node, layer)
+    while s != NONE {
+        let nx = h.slot_next[s.to_u64()]
+        h.slot_free.push(s)
+        s = nx
+    }
+    if layer == 0u64 {
+        h.head0[node.to_u64()] = NONE
+    } else {
+        let base = h.up_base[node.to_u64()]
+        h.up_heads[(base.to_u64() + layer - 1u64)] = NONE
+    }
+    for i in ids { link_push(mut h, node, layer, i) }
+}
+
+/// Copies `node`'s neighbour ids at `layer` into `out`.
+priv fn link_copy(h: Hnsw, node: u32, layer: u64, mut out: Vec<u32>) {
+    out.clear()
+    let s = h.head(node, layer)
+    while s != NONE {
+        out.push(h.slot_to[s.to_u64()])
+        s = h.slot_next[s.to_u64()]
+    }
+}
+
+/// Loads `node`'s neighbour ids at `layer` into the reusable `sc_id` scratch.
+priv fn load_list(mut h: Hnsw, node: u32, layer: u64) {
+    h.sc_id.clear()
+    let s = h.head(node, layer)
+    while s != NONE {
+        h.sc_id.push(h.slot_to[s.to_u64()])
+        s = h.slot_next[s.to_u64()]
+    }
+}
+
+/// Whether `node`'s list at `layer` already holds `nb`.
+priv fn link_has(h: Hnsw, node: u32, layer: u64, nb: u32) -> bool {
+    let s = h.head(node, layer)
+    while s != NONE {
+        if h.slot_to[s.to_u64()] == nb { return true }
+        s = h.slot_next[s.to_u64()]
+    }
+    false
+}
+
+/// Distance between slice `q` and node `node`'s stored vector, on `blas.Blas`.
+priv fn dist_node(h: Hnsw, q: [f32], node: u32) -> f32 needs { blas.Blas } fails { HnswError } {
+    let base = node.to_u64() * h.dim
+    let row = h.vectors.view_of()[base..base + h.dim]
+    distance(h.metric, q, row) catch { _ => fail HnswError.Blas }
+}
+
+/// Bumps the visit stamp and zeroes it after `u32.MAX` uses.
+priv fn next_stamp(mut h: Hnsw) -> u32 {
+    if h.stamp == 4294967294u32 {
+        for x in mut h.visits { x = 0u32 }
+        h.stamp = 0u32
+    }
+    h.stamp += 1u32
+    h.stamp
+}
+
+priv fn visit_ensure(mut h: Hnsw, n: u64) {
+    if n > h.visits.len() {
+        h.visits.reserve(n - h.visits.len())
+        while h.visits.len() < n { h.visits.push(0u32) }
+    }
+}
+
+/// Draws a geometric level: `floor(-ln(u) * 1/ln(M))`, as hnswlib does.
+priv fn draw_level(mut h: Hnsw) -> u64 {
+    let z = splitmix_next(h.rng)
+    h.rng = z.0
+    let u = (z.1 >> 11u64).to_f64() / 9007199254740992.0f64 + 1.0e-12f64
+    let raw = (0.0f64 - std.f64.ln(u)) * h.mult
+    let lv = if raw < 0.0f64 { 0u64 } else { raw.to_u64() }
+    if lv >= LEVEL_CAP { LEVEL_CAP - 1u64 } else { lv }
+}
+
+/// The hnswlib neighbour-selection heuristic: keep a candidate only when no already selected
+/// neighbour is closer to it than the base is, then backfill from the rejected tail.
+/// Writes the chosen ids into `out` (cleared first).
+priv fn select_heuristic(h: Hnsw, base: [f32], cand: [u32], max: u64, mut out: Vec<u32>) needs { blas.Blas } fails { HnswError } {
+    out.clear()
+    let k = cand.len()
+    if k == 0u64 { return }
+    let ds = Vec.with_capacity(k)
+    for i in 0..k { ds.push(dist_node(h, base, cand[i])?) }
+    let used = Vec.filled(k, 0u8)
+    let discard = Vec.with_capacity(k)
+    let step: u64 = 0
+    while step < k {
+        let best: u64 = k
+        for i in 0..k {
+            if used[i] == 0u8 {
+                if best == k { best = i } else if ds[i] < ds[best] { best = i }
+            }
+        }
+        used[best] = 1u8
+        let c = cand[best]
+        let dc = ds[best]
+        let good = true
+        for r in 0..out.len() {
+            let chosen = out[r]
+            let base_r = chosen.to_u64() * h.dim
+            let row_r = h.vectors.view_of()[base_r..base_r + h.dim]
+            let base_c = c.to_u64() * h.dim
+            let row_c = h.vectors.view_of()[base_c..base_c + h.dim]
+            let d_er = distance(h.metric, row_c, row_r) catch { _ => fail HnswError.Blas }
+            if d_er < dc { good = false }
+            if !good { break }
+        }
+        if good {
+            out.push(c)
+            if out.len() >= max { return }
+        } else {
+            discard.push(c)
+        }
+        step += 1u64
+    }
+    let j: u64 = 0
+    while out.len() < max && j < discard.len() {
+        out.push(discard[j])
+        j += 1u64
+    }
+}
+
+priv fn heap_push_min(mut ids: Vec<u32>, mut ds: Vec<f32>, id: u32, d: f32) {
+    ids.push(id)
+    ds.push(d)
+    let i = ids.len() - 1u64
+    sift_up_min(mut ids, mut ds, i)
+}
+
+priv fn sift_up_min(mut ids: Vec<u32>, mut ds: Vec<f32>, at: u64) {
+    let i = at
+    while i > 0u64 {
+        let p = (i - 1u64) / 2u64
+        if ds[p] <= ds[i] { break }
+        let ti = ids[p]
+        ids[p] = ids[i]
+        ids[i] = ti
+        let td = ds[p]
+        ds[p] = ds[i]
+        ds[i] = td
+        i = p
+    }
+}
+
+priv fn heap_push_max(mut ids: Vec<u32>, mut ds: Vec<f32>, id: u32, d: f32) {
+    ids.push(id)
+    ds.push(d)
+    let i = ids.len() - 1u64
+    let at = i
+    while at > 0u64 {
+        let p = (at - 1u64) / 2u64
+        if ds[p] >= ds[at] { break }
+        let ti = ids[p]
+        ids[p] = ids[at]
+        ids[at] = ti
+        let td = ds[p]
+        ds[p] = ds[at]
+        ds[at] = td
+        at = p
+    }
+}
+
+/// Pops the min-distance pair from a min-heap; returns `(id, dist)`.
+priv fn heap_pop_min(mut ids: Vec<u32>, mut ds: Vec<f32>) -> (u32, f32) {
+    let out_id = ids[0]
+    let out_d = ds[0]
+    let last = ids.len() - 1u64
+    ids[0] = ids[last]
+    ds[0] = ds[last]
+    ids.pop() ?? 0u32
+    ds.pop() ?? 0.0f32
+    let n = ids.len()
+    let at: u64 = 0
+    while n > 0u64 {
+        let l = 2u64 * at + 1u64
+        if l >= n { break }
+        let r = l + 1u64
+        let m = l
+        if r < n && ds[r] < ds[l] { m = r }
+        if ds[at] <= ds[m] { break }
+        let ti = ids[at]
+        ids[at] = ids[m]
+        ids[m] = ti
+        let td = ds[at]
+        ds[at] = ds[m]
+        ds[m] = td
+        at = m
+    }
+    (out_id, out_d)
+}
+
+/// Replaces the max-heap root (the worst result) with `(id, d)` and re-heapifies down.
+priv fn heap_replace_max(mut ids: Vec<u32>, mut ds: Vec<f32>, id: u32, d: f32) {
+    ids[0] = id
+    ds[0] = d
+    let n = ids.len()
+    let at: u64 = 0
+    while n > 0u64 {
+        let l = 2u64 * at + 1u64
+        if l >= n { break }
+        let r = l + 1u64
+        let m = l
+        if r < n && ds[r] > ds[l] { m = r }
+        if ds[at] >= ds[m] { break }
+        let ti = ids[at]
+        ids[at] = ids[m]
+        ids[m] = ti
+        let td = ds[at]
+        ds[at] = ds[m]
+        ds[m] = td
+        at = m
+    }
+}
+
+/// Greedy ef-1 descent: repeatedly move to a closer neighbour until none is closer.
+priv fn greedy(mut h: Hnsw, q: [f32], start: u32, layer: u64) -> u32 needs { blas.Blas } fails { HnswError } {
+    let cur = start
+    let cur_d = dist_node(h, q, cur)?
+    loop (moved: bool = true) {
+        if !moved { break cur }
+        load_list(mut h, cur, layer)
+        let deg = h.sc_id.len()
+        let best = cur
+        let best_d = cur_d
+        for i in 0..deg {
+            let nb = h.sc_id[i]
+            let d = dist_node(h, q, nb)?
+            if d < best_d {
+                best_d = d
+                best = nb
+            }
+        }
+        if best == cur { continue(false) }
+        cur = best
+        cur_d = best_d
+        continue(true)
+    }
+}
+
+/// Base-layer / intermediate-layer beam search. Leaves the `<= ef` best candidates in
+/// `h.rh_id`/`h.rh_d` (a max-heap: index 0 is the worst kept candidate).
+priv fn search_layer(mut h: Hnsw, q: [f32], ep: u32, ep_d: f32, ef: u64, layer: u64) needs { blas.Blas } fails { HnswError } {
+    let st = next_stamp(mut h)
+    h.visits[ep.to_u64()] = st
+    h.ch_id.clear()
+    h.ch_d.clear()
+    h.rh_id.clear()
+    h.rh_d.clear()
+    heap_push_min(mut h.ch_id, mut h.ch_d, ep, ep_d)
+    heap_push_max(mut h.rh_id, mut h.rh_d, ep, ep_d)
+    while h.ch_id.len() > 0u64 {
+        let popped = heap_pop_min(mut h.ch_id, mut h.ch_d)
+        let c = popped.0
+        let dc = popped.1
+        if h.rh_id.len() >= ef && dc > h.rh_d[0] { break }
+        load_list(mut h, c, layer)
+        let deg = h.sc_id.len()
+        let i: u64 = 0
+        while i < deg {
+            let nb = h.sc_id[i]
+            if h.visits[nb.to_u64()] != st {
+                h.visits[nb.to_u64()] = st
+                let d = dist_node(h, q, nb)?
+                let worst = h.rh_d[0]
+                if h.rh_id.len() < ef || d < worst {
+                    heap_push_min(mut h.ch_id, mut h.ch_d, nb, d)
+                    if h.rh_id.len() < ef {
+                        heap_push_max(mut h.rh_id, mut h.rh_d, nb, d)
+                    } else {
+                        heap_replace_max(mut h.rh_id, mut h.rh_d, nb, d)
+                    }
+                }
+            }
+            i += 1u64
+        }
+    }
+}
+
+/// Inserts `v` under caller `id`; returns the internal node index.
+pub fn Hnsw.insert(mut h: Hnsw, id: u64, v: [f32]) -> u64 fails { HnswError } {
+    if v.len() != h.dim { fail HnswError.DimMismatch { expected: h.dim, actual: v.len() } }
+    provide { blas.Ref } {
+        let n = h.ids.len().to_u32()
+        for x in v { h.vectors.push(x) }
+        h.ids.push(id)
+        h.deleted.push(0u8)
+        let lv = draw_level(mut h)
+        h.levels.push(lv.to_u8())
+        h.head0.push(NONE)
+        h.up_base.push(NONE)
+        if lv >= 1u64 {
+            h.up_base[n.to_u64()] = h.up_heads.len().to_u32()
+            for _ in 0..lv { h.up_heads.push(NONE) }
+        }
+        visit_ensure(mut h, n.to_u64() + 1u64)
+        if h.entry is .None {
+            h.entry = .Some(n)
+            h.max_level = lv
+            return n.to_u64()
+        }
+        let ep_start = h.entry ?? n
+        let ep = ep_start
+        let layer = h.max_level
+        while layer > lv {
+            ep = greedy(mut h, v, ep, layer) catch { _ => fail HnswError.Blas }
+            layer -= 1u64
+        }
+        let cur = ep
+        let cur_d = dist_node(h, v, cur) catch { _ => fail HnswError.Blas }
+        let top = if lv < h.max_level { lv } else { h.max_level }
+        loop (l: u64 = top) {
+            search_layer(mut h, v, cur, cur_d, h.ef_construction, l) catch { _ => fail HnswError.Blas }
+            let cand_n = h.rh_id.len()
+            let cands = Vec.with_capacity(cand_n)
+            for i in 0..cand_n { cands.push(h.rh_id[i]) }
+            let cap = if l == 0u64 { h.max_m0 } else { h.m }
+            let chosen = Vec.with_capacity(cap)
+            select_heuristic(h, v, cands.view_of(), cap, mut chosen) catch { _ => fail HnswError.Blas }
+            let chosen_slice = chosen.view_of()
+            link_set(mut h, n, l, chosen_slice)
+            let ci: u64 = 0
+            while ci < chosen.len() {
+                let nb = chosen[ci]
+                if !link_has(h, nb, l, n) {
+                    link_push(mut h, nb, l, n)
+                    let deg = h.degree(nb, l)
+                    if deg > cap {
+                        let list = Vec.with_capacity(deg)
+                        link_copy(h, nb, l, mut list)
+                        let base_buf: Vec<f32> = Vec.with_capacity(h.dim)
+                        let b0 = nb.to_u64() * h.dim
+                        for k in 0..h.dim { base_buf.push(h.vectors[b0 + k]) }
+                        let kept = Vec.with_capacity(cap)
+                        select_heuristic(h, base_buf.view_of(), list.view_of(), cap, mut kept) catch { _ => fail HnswError.Blas }
+                        link_set(mut h, nb, l, kept.view_of())
+                    }
+                }
+                ci += 1u64
+            }
+            if l == 0u64 { break }
+            cur = chosen[0]
+            cur_d = dist_node(h, v, cur) catch { _ => fail HnswError.Blas }
+            continue(l - 1u64)
+        }
+        if lv > h.max_level {
+            h.max_level = lv
+            h.entry = .Some(n)
+        }
+        n.to_u64()
+    }
+}
+
+/// Top-`k` nearest neighbours of `query`, beam width `ef` (clamped to at least `k`). Tombstoned
+/// nodes are skipped; ties keep the lower internal node first.
+pub fn Hnsw.search(mut h: Hnsw, query: [f32], k: u64, ef: u64) -> Vec<Hit> fails { HnswError } {
+    let hits = Vec.with_capacity(k)
+    h.search_into(query, k, ef, mut hits) catch { _ => fail HnswError.Blas }
+    ()
+    hits
+}
+
+/// [[Hnsw.search]] writing into a caller-owned buffer (`out` is cleared first). With `out`
+/// pre-sized and a warm index, no heap allocation happens: the visited set, both heaps, the
+/// neighbour scratch and the ordering scratch all live on the index and are reused.
+pub fn Hnsw.search_into(mut h: Hnsw, query: [f32], k: u64, ef: u64, mut out: Vec<Hit>) fails { HnswError } {
+    out.clear()
+    if query.len() != h.dim { fail HnswError.DimMismatch { expected: h.dim, actual: query.len() } }
+    if k == 0u64 { return }
+    provide { blas.Ref } {
+        let ep0 = h.entry ?? 4294967295u32
+        if ep0 == 4294967295u32 { return }
+        let ep = ep0
+        let layer = h.max_level
+        while layer > 0u64 {
+            ep = greedy(mut h, query, ep, layer) catch { _ => fail HnswError.Blas }
+            layer -= 1u64
+        }
+        let ef_eff = if ef < k { k } else { ef }
+        let ep_d = dist_node(h, query, ep) catch { _ => fail HnswError.Blas }
+        search_layer(mut h, query, ep, ep_d, ef_eff, 0u64) catch { _ => fail HnswError.Blas }
+        let found = h.rh_id.len()
+        h.ord.clear()
+        for i in 0..found { h.ord.push(i.to_u32()) }
+        let a: u64 = 1u64
+        while a < found {
+            let key = h.ord[a]
+            let b = a
+            while b > 0u64 && h.rh_d[h.ord[b - 1u64].to_u64()] > h.rh_d[key.to_u64()] {
+                h.ord[b] = h.ord[b - 1u64]
+                b -= 1u64
+            }
+            h.ord[b] = key
+            a += 1u64
+        }
+        let taken: u64 = 0u64
+        let i: u64 = 0u64
+        while i < found && taken < k {
+            let node = h.rh_id[h.ord[i].to_u64()]
+            if h.deleted[node.to_u64()] == 0u8 {
+                out.push(Hit { id: h.ids[node.to_u64()], score: h.rh_d[h.ord[i].to_u64()] })
+                taken += 1u64
+            }
+            i += 1u64
+        }
+    }
+}
+
+/// Soft-deletes every node carrying caller `id`; returns how many were tombstoned.
+pub fn Hnsw.remove(mut h: Hnsw, id: u64) -> u64 {
+    let n: u64 = 0u64
+    for i in 0..h.ids.len() {
+        if h.ids[i] == id && h.deleted[i] == 0u8 {
+            h.deleted[i] = 1u8
+            n += 1u64
+        }
+    }
+    n
+}
+
+/// Number of live (non-tombstoned) nodes.
+pub fn Hnsw.live_len(h: Hnsw) -> u64 {
+    let n: u64 = 0u64
+    for i in 0..h.deleted.len() {
+        if h.deleted[i] == 0u8 { n += 1u64 }
+    }
+    n
+}
+
+/// Structural invariants checked against the graph: level consistency, degree bounds (layer 0
+/// `<= 2M`, upper layers `<= M`), entry point sitting at `max_level`, and every node reachable
+/// from the entry point along layer-0 links. Pruning may drop a backlink (it does in hnswlib),
+/// so link symmetry is reported but not treated as a violation.
+@derive(Eq, Show, Copy)
+pub struct Invariants {
+    pub nodes: u64
+    pub degree_violations: u64
+    pub unreachable: u64
+    pub level_violations: u64
+    pub entry_violations: u64
+    pub asymmetric_links: u64
+}
+
+pub fn Invariants.ok(v: Invariants) -> bool {
+    v.degree_violations == 0u64 && v.unreachable == 0u64 && v.level_violations == 0u64 && v.entry_violations == 0u64
+}
+
+pub fn Hnsw.validate(h: Hnsw) -> Invariants {
+    let n = h.ids.len()
+    let degree_violations: u64 = 0u64
+    let asymmetric: u64 = 0u64
+    let level_violations: u64 = 0u64
+    let entry_violations: u64 = 0u64
+    let node: u64 = 0u64
+    while node < n {
+        let lv = h.levels[node].to_u64()
+        if lv >= LEVEL_CAP { level_violations += 1u64 }
+        if lv >= 1u64 && h.up_base[node] == NONE { level_violations += 1u64 }
+        if h.degree(node.to_u32(), 0u64) > h.max_m0 { degree_violations += 1u64 }
+        let l: u64 = 1u64
+        while l <= lv {
+            if h.degree(node.to_u32(), l) > h.m { degree_violations += 1u64 }
+            l += 1u64
+        }
+        let s = h.head0[node]
+        while s != NONE {
+            let nb = h.slot_to[s.to_u64()]
+            if !link_has(h, nb, 0u64, node.to_u32()) { asymmetric += 1u64 }
+            s = h.slot_next[s.to_u64()]
+        }
+        node += 1u64
+    }
+    if h.entry is .Some(e) {
+        if h.levels[e.to_u64()].to_u64() != h.max_level { entry_violations += 1u64 }
+    } else if n > 0u64 {
+        entry_violations += 1u64
+    }
+    let seen = Vec.filled(n, 0u8)
+    let queue = Vec.with_capacity(n)
+    if h.entry is .Some(e) {
+        seen[e.to_u64()] = 1u8
+        queue.push(e)
+    }
+    let qi: u64 = 0u64
+    while qi < queue.len() {
+        let c = queue[qi]
+        let s = h.head0[c.to_u64()]
+        while s != NONE {
+            let nb = h.slot_to[s.to_u64()]
+            if seen[nb.to_u64()] == 0u8 {
+                seen[nb.to_u64()] = 1u8
+                queue.push(nb)
+            }
+            s = h.slot_next[s.to_u64()]
+        }
+        qi += 1u64
+    }
+    let unreachable: u64 = 0u64
+    for i in 0..n {
+        if seen[i] == 0u8 && h.deleted[i] == 0u8 { unreachable += 1u64 }
+    }
+    Invariants {
+        nodes: n,
+        degree_violations: degree_violations,
+        unreachable: unreachable,
+        level_violations: level_violations,
+        entry_violations: entry_violations,
+        asymmetric_links: asymmetric,
+    }
+}
+
+/// Brute-force top-`k` over live nodes: the exact ground truth for recall measurements.
+pub fn Hnsw.brute_force(h: Hnsw, query: [f32], k: u64) -> Vec<Hit> fails { HnswError } {
+    let all = Vec.with_capacity(h.ids.len())
+    provide { blas.Ref } {
+        for i in 0..h.ids.len() {
+            if h.deleted[i] == 0u8 {
+                let d = dist_node(h, query, i.to_u32()) catch { _ => fail HnswError.Blas }
+                all.push(Hit { id: h.ids[i], score: d })
+            }
+        }
+    }
+    let n = all.len()
+    let ord = Vec.with_capacity(n)
+    for i in 0..n { ord.push(i.to_u32()) }
+    let a: u64 = 1u64
+    while a < n {
+        let key = ord[a]
+        let b = a
+        while b > 0u64 && all[ord[b - 1u64].to_u64()].score > all[key.to_u64()].score {
+            ord[b] = ord[b - 1u64]
+            b -= 1u64
+        }
+        ord[b] = key
+        a += 1u64
+    }
+    let out = Vec.with_capacity(k)
+    let i: u64 = 0u64
+    while i < n && i < k {
+        out.push(all[ord[i].to_u64()])
+        i += 1u64
+    }
+    out
+}
+
+/// Fraction of the brute-force top-`k` that `search` also returned, in `[0, 1]`.
+pub fn recall_at(search: [Hit], truth: [Hit]) -> f64 {
+    if truth.len() == 0u64 { return 1.0f64 }
+    let hit: u64 = 0u64
+    for t in truth {
+        for s in search {
+            if s.id == t.id {
+                hit += 1u64
+                break
+            }
+        }
+    }
+    hit.to_f64() / truth.len().to_f64()
+}

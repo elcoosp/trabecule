@@ -1,0 +1,61 @@
+/// Unit tests for the `trabecule` distance service on the real `blas.Blas` contract.
+namespace trabecule
+
+test "l2 squared matches the hand calculation through blas.Ref" {
+    provide { blas.Ref } {
+        let x: [f32; 3] = [1.0, 2.0, 3.0]
+        let y: [f32; 3] = [4.0, 6.0, 3.0]
+        let d = distance(.L2, x, y) ?? -1.0
+        assert (d - 25.0).abs() < 0.0001
+    }
+}
+
+test "ip and cosine agree with their definitions" {
+    provide { blas.Ref } {
+        let x: [f32; 4] = [1.0, 0.0, 0.0, 0.0]
+        let y: [f32; 4] = [0.0, 1.0, 0.0, 0.0]
+        let z: [f32; 4] = [2.0, 0.0, 0.0, 0.0]
+        let ip = distance(.Ip, x, z) ?? -99.0
+        assert (ip - -1.0).abs() < 0.0001
+        let orth = distance(.Cosine, x, y) ?? -99.0
+        assert (orth - 1.0).abs() < 0.0001
+        let same = distance(.Cosine, x, z) ?? -99.0
+        assert same.abs() < 0.0001
+    }
+}
+
+test "simd kernels agree with the blas reference on a 37-dim tail case" {
+    provide { blas.Ref } {
+        let x: Vec<f32> = Vec.with_capacity(37)
+        let y: Vec<f32> = Vec.with_capacity(37)
+        for i in 0..37u64 {
+            let f = i.to_f32()
+            x.push(f * 0.25 - 1.5)
+            y.push((37u64 - i).to_f32() * 0.125 + 0.5)
+        }
+        let ref_l2 = l2_sq(x.view_of(), y.view_of()) ?? -1.0
+        let simd_l2 = l2_sq_simd(x.view_of(), y.view_of())
+        assert (ref_l2 - simd_l2).abs() < 0.001
+        let ref_dot = dot(x.view_of(), y.view_of()) ?? -1.0
+        let simd_dot = dot_simd(x.view_of(), y.view_of())
+        assert (ref_dot - simd_dot).abs() < 0.001
+        let sd = distance_simd(.L2, x.view_of(), y.view_of())
+        assert (sd - simd_l2).abs() < 0.0001
+    }
+}
+
+test "metric codes round-trip" {
+    assert Metric.from_code(Metric.code(.L2)).is_some()
+    assert Metric.from_code(Metric.code(.Ip)).is_some()
+    assert Metric.from_code(Metric.code(.Cosine)).is_some()
+    assert Metric.from_code(9u8).is_none()
+}
+
+test "dimension mismatch is refused, not read past the end" {
+    provide { blas.Ref } {
+        let x: [f32; 2] = [1.0, 2.0]
+        let y: [f32; 3] = [1.0, 2.0, 3.0]
+        let r = try distance(.L2, x, y)
+        assert r.is_err()
+    }
+}

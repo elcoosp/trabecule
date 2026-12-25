@@ -1,0 +1,32 @@
+{
+  "name": "trabecule",
+  "repo": "https://github.com/elcoosp/trabecule",
+  "description": "The reference ANN index for Blood: HNSW over BLAS distances, graph invariants model-checked in-language with pkg/verify, no GC, no unsafe.",
+  "language": "blood",
+  "toolchain": "0.0.23",
+  "license": "MIT OR Apache-2.0",
+  "version": "0.1.0",
+  "tags": [
+    "ann",
+    "vector-search",
+    "hnsw",
+    "ivf",
+    "quantization",
+    "simd",
+    "blas",
+    "verification",
+    "proofs",
+    "no-gc"
+  ],
+  "packages": [
+    "trabecule"
+  ],
+  "highlights": [
+    "HNSW (hnswlib algorithm) on flat SoA vectors and a reusable slot arena",
+    "L2 / inner-product / cosine distance on blas.Blas (blas.Ref) plus std.simd f32x8 kernels",
+    "graph degree invariant proved exhaustively with pkg/verify, mutation gate caught by verify.breaks",
+    "IVF built on pkg/kmeans, SQ8 scalar quantization with exact rerank, deterministic content-addressed snapshots",
+    "warm search_into proven zero heap allocation with @budget(max_heap_allocs: 0)",
+    "zero unsafe, zero FFI, no garbage collector"
+  ]
+}

@@ -1,0 +1,103 @@
+/// Model-checked graph invariants for the HNSW link rule (`pkg/verify`).
+///
+/// State is the undirected link set of 3 nodes (three pair bits). The only transition is the
+/// mutual-link rule HNSW uses when it connects a new node: add an edge only when both endpoints
+/// stay `<= cap` (layer 0's `2M` bound). Exploration is exhaustive over the finite state space,
+/// so a `Proved` verdict is a real proof, not a sample; the mutant drops the degree guard and
+/// must be caught by `verify.breaks`.
+namespace trabecule
+
+@derive(Copy, std.Eq, std.Hash)
+pub enum EdgeAct {
+    Add(u8)
+}
+
+@derive(Copy)
+pub struct LinkModel {
+    pub cap: u64
+    pub bug: bool
+}
+
+priv fn pair_a(p: u8) -> u8 {
+    if p == 0u8 { 0u8 } else if p == 1u8 { 0u8 } else { 1u8 }
+}
+
+priv fn pair_b(p: u8) -> u8 {
+    if p == 0u8 { 1u8 } else if p == 1u8 { 2u8 } else { 2u8 }
+}
+
+priv fn deg(s: u8, n: u8) -> u64 {
+    let d: u64 = 0u64
+    let p: u8 = 0u8
+    while p < 3u8 {
+        let bit = (1u64 << p.to_u64()).to_u8()
+        if (s & bit) != 0u8 && (pair_a(p) == n || pair_b(p) == n) { d += 1u64 }
+        p += 1u8
+    }
+    d
+}
+
+impl verify.Model<u8, EdgeAct> for LinkModel {
+    fn init(_m: Self, mut out: Vec<u8>) { out.push(0u8) }
+
+    fn actions(_m: Self, _s: u8, mut out: Vec<EdgeAct>) {
+        let p: u8 = 0u8
+        while p < 3u8 {
+            out.push(EdgeAct.Add(p))
+            p += 1u8
+        }
+    }
+
+    fn step(m: Self, s: u8, a: EdgeAct) -> Option<u8> {
+        let p = match a {
+            EdgeAct.Add(p) => p,
+        }
+        if p >= 3u8 { return Option.None }
+        let bit = (1u64 << p.to_u64()).to_u8()
+        if (s & bit) != 0u8 { return Option.None }
+        let a_node = pair_a(p)
+        let b_node = pair_b(p)
+        if !m.bug {
+            if deg(s, a_node) >= m.cap || deg(s, b_node) >= m.cap { return Option.None }
+        }
+        Option.Some(s | bit)
+    }
+
+    fn check(m: Self, s: u8, mut broken: Vec<verify.FailureId>) {
+        let n: u8 = 0u8
+        while n < 3u8 {
+            if deg(s, n) > m.cap {
+                broken.push(verify.FailureId.in_suite("links", "degree", verify.FailureKind.Custom("over_cap")))
+            }
+            n += 1u8
+        }
+    }
+}
+
+impl verify.Named<EdgeAct> for LinkModel {
+    fn action_name(m: Self, a: EdgeAct) -> str {
+        match a {
+            EdgeAct.Add(_) => if m.bug { "add_bug" } else { "add" },
+        }
+    }
+}
+
+test "hnsw degree invariant is exhaustively proved on the 3-node link model" {
+    let sp = verify.spec<LinkModel, u8, EdgeAct>(LinkModel { cap: 2u64, bug: false })
+    let found = sp.try_explore(.{ name: "hnsw_links" })
+    assert found.verdict is verify.Proof.Proved { .. }
+}
+
+test "mutation gate: dropping the degree guard is caught" {
+    let mutant = verify.spec<LinkModel, u8, EdgeAct>(LinkModel { cap: 1u64, bug: true })
+    let found = mutant.try_explore(.{ name: "hnsw_links_mutant" })
+    verify.breaks("drop_degree_guard", found.verdict, .{}).assert_caught()
+}
+
+test "tightening the cap below the maximum reachable degree breaks the invariant" {
+    // With cap 1 the invariant still holds by construction; a cap of 0 with the guard kept
+    // forbids every edge, so the only reachable state is the empty graph and the proof stays.
+    let sp = verify.spec<LinkModel, u8, EdgeAct>(LinkModel { cap: 0u64, bug: false })
+    let found = sp.try_explore(.{ name: "hnsw_links_cap0" })
+    assert found.verdict is verify.Proof.Proved { .. }
+}

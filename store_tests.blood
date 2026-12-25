@@ -1,0 +1,78 @@
+/// Snapshot round-trip: byte identity, content hash, digest refusal, and a disk round-trip.
+namespace trabecule
+
+@overflow(wrap)
+priv fn svec(seed: u64, dim: u64) -> Vec<f32> {
+    let v = Vec.with_capacity(dim)
+    let s = seed * 6364136223846793005u64 + 1442695040888963407u64
+    for _ in 0..dim {
+        s = s * 6364136223846793005u64 + 1442695040888963407u64
+        v.push((s >> 40u64).to_f32() / 16777216.0f32)
+    }
+    v
+}
+
+test "snapshot round-trips byte-identically and rebuilds the same graph" {
+    let idx = Hnsw.new(Config { dim: 8u64, metric: .Cosine, m: 4u64, ef_construction: 32u64, seed: 77u64 })?
+    for i in 0..40u64 {
+        let v = svec(i + 1u64, 8u64)
+        idx.insert(i, v.view_of())?
+    }
+    idx.remove(3u64)
+    let bytes = idx.to_bytes()
+    let back = Hnsw.from_bytes(bytes.view_of())?
+    let again = back.to_bytes()
+    assert bytes.len() == again.len()
+    for i in 0..bytes.len() { assert bytes[i] == again[i] }
+    assert back.len() == idx.len()
+    assert back.live_len() == idx.live_len()
+    let q = svec(999u64, 8u64)
+    let a = idx.search(q.view_of(), 5u64, 32u64)?
+    let b = back.search(q.view_of(), 5u64, 32u64)?
+    assert a.len() == b.len()
+    for i in 0..a.len() {
+        assert a[i].id == b[i].id
+        assert (a[i].score - b[i].score).abs() < 0.00001
+    }
+}
+
+test "content hash is stable and flips with the content" {
+    let idx = Hnsw.new(Config { dim: 4u64, m: 4u64, ef_construction: 16u64, seed: 1u64 })?
+    let v: [f32; 4] = [1.0, 2.0, 3.0, 4.0]
+    idx.insert(1u64, v)?
+    let h1 = idx.content_hash()
+    let h2 = idx.content_hash()
+    for i in 0..32u64 { assert h1[i] == h2[i] }
+    idx.insert(2u64, [4.0, 3.0, 2.0, 1.0])?
+    let h3 = idx.content_hash()
+    let same: u64 = 0u64
+    for i in 0..32u64 { if h1[i] == h3[i] { same += 1u64 } }
+    assert same < 32u64
+}
+
+test "a flipped payload byte is refused by the digest" {
+    let idx = Hnsw.new(Config { dim: 4u64, m: 4u64, ef_construction: 16u64, seed: 1u64 })?
+    idx.insert(1u64, [1.0, 2.0, 3.0, 4.0])?
+    let bytes = idx.to_bytes()
+    bytes[20u64] ^= 1u8
+    let r = try Hnsw.from_bytes(bytes.view_of())
+    assert r.is_err()
+}
+
+priv fn save_load_ok(path: str) -> bool needs { std.sys.Fs } fails { HnswError, StoreError, std.sys.IoError } {
+    let idx = Hnsw.new(Config { dim: 4u64, m: 4u64, ef_construction: 16u64, seed: 2u64 })?
+    idx.insert(7u64, [0.5, 0.25, 0.125, 0.0625])?
+    idx.save(path)?
+    let back = Hnsw.load(path)?
+    back.len() == 1u64 && back.id_at(0u64) == 7u64
+}
+
+test "save and load round-trip through the filesystem" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.r#test.TempDir.with_prefix("trabecule")?
+        let path = std.path.join(std.r#test.TempDir.path(dir), "snap.trab")
+        let ok = save_load_ok(path) ?? false
+        std.r#test.TempDir.close(move dir)?
+        assert ok
+    }
+}

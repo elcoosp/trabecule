@@ -1,0 +1,4 @@
+{"kind":"build","n":800,"dim":16,"m":16,"ef_construction":100,"build_ms":10616,"unreachable":0}
+{"kind":"search","n":800,"dim":16,"k":10,"ef":16,"recall_at_k":1.0,"qps":3064.1559177353806}
+{"kind":"search","n":800,"dim":16,"k":10,"ef":32,"recall_at_k":1.0,"qps":2249.5502586645366}
+{"kind":"search","n":800,"dim":16,"k":10,"ef":64,"recall_at_k":1.0,"qps":1399.0376439758384}

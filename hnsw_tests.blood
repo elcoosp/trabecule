@@ -1,0 +1,142 @@
+/// HNSW correctness: recall against brute force, invariants, tombstones, zero-alloc search.
+namespace trabecule
+
+@overflow(wrap)
+priv fn gen_vec(seed: u64, dim: u64) -> Vec<f32> {
+    let v = Vec.with_capacity(dim)
+    let s = seed * 6364136223846793005u64 + 1442695040888963407u64
+    for _ in 0..dim {
+        s = s * 6364136223846793005u64 + 1442695040888963407u64
+        let x = (s >> 40u64).to_f32() / 16777216.0f32
+        v.push(x)
+    }
+    v
+}
+
+test "hnsw builds a valid graph and reaches high recall on 200 random 16-dim vectors" {
+    let dim: u64 = 16u64
+    let n: u64 = 200u64
+    let cfg = Config { dim: dim, metric: .L2, m: 8u64, ef_construction: 64u64, seed: 7u64 }
+    let idx = Hnsw.new(cfg)?
+    for i in 0..n {
+        let v = gen_vec(i + 1u64, dim)
+        let node = idx.insert(i, v.view_of())?
+        assert node == i
+    }
+    assert idx.len() == n
+    let inv = idx.validate()
+    assert inv.ok()
+    let total: f64 = 0.0f64
+    let queries: u64 = 0u64
+    for q in 0..20u64 {
+        let qv = gen_vec(9000u64 + q, dim)
+        let got = idx.search(qv.view_of(), 10u64, 64u64)?
+        let want = idx.brute_force(qv.view_of(), 10u64)?
+        assert got.len() == 10u64
+        total += recall_at(got.view_of(), want.view_of())
+        queries += 1u64
+    }
+    let mean = total / queries.to_f64()
+    assert mean >= 0.9f64
+}
+
+test "tombstoned ids never come back but the graph stays navigable" {
+    let dim: u64 = 8u64
+    let idx = Hnsw.new(Config { dim: dim, m: 4u64, ef_construction: 32u64, seed: 3u64 })?
+    for i in 0..60u64 {
+        let v = gen_vec(i + 100u64, dim)
+        idx.insert(i, v.view_of())?
+    }
+    let removed = idx.remove(5u64)
+    assert removed == 1u64
+    assert idx.live_len() == 59u64
+    let q = gen_vec(105u64, dim)
+    let hits = idx.search(q.view_of(), 5u64, 32u64)?
+    for h in hits { assert h.id != 5u64 }
+}
+
+test "dimension mismatch is refused on insert and search" {
+    let idx = Hnsw.new(Config { dim: 4u64 })?
+    let bad: [f32; 3] = [1.0, 2.0, 3.0]
+    assert (try idx.insert(0u64, bad)).is_err()
+    assert (try idx.search(bad, 1u64, 4u64)).is_err()
+    let good: [f32; 4] = [1.0, 2.0, 3.0, 4.0]
+    idx.insert(0u64, good)?
+    assert idx.search(good, 1u64, 4u64)?.len() == 1u64
+}
+
+test "cosine and inner product metrics rank the expected neighbours" {
+    let dim: u64 = 4u64
+    let idx = Hnsw.new(Config { dim: dim, metric: .Cosine, m: 4u64, ef_construction: 32u64, seed: 5u64 })?
+    let a: [f32; 4] = [1.0, 0.0, 0.0, 0.0]
+    let b: [f32; 4] = [0.9, 0.1, 0.0, 0.0]
+    let c: [f32; 4] = [0.0, 0.0, 1.0, 0.0]
+    idx.insert(10u64, a)?
+    idx.insert(20u64, b)?
+    idx.insert(30u64, c)?
+    let hits = idx.search(a, 3u64, 8u64)?
+    assert hits[0].id == 10u64
+    assert hits[1].id == 20u64
+    let ip = Hnsw.new(Config { dim: dim, metric: .Ip, m: 4u64, ef_construction: 32u64, seed: 5u64 })?
+    let p: [f32; 4] = [1.0, 0.0, 0.0, 0.0]
+    let q: [f32; 4] = [3.0, 0.0, 0.0, 0.0]
+    let r: [f32; 4] = [0.5, 0.0, 0.0, 0.0]
+    ip.insert(1u64, p)?
+    ip.insert(2u64, q)?
+    ip.insert(3u64, r)?
+    let top = ip.search(p, 2u64, 8u64)?
+    assert top[0].id == 2u64
+}
+
+test "empty index searches to an empty result" {
+    let idx = Hnsw.new(Config { dim: 4u64 })?
+    let q: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    assert idx.search(q, 5u64, 16u64)?.len() == 0u64
+}
+
+@budget(max_heap_allocs: 0)
+priv fn budget_search_step(mut idx: Hnsw, q: [f32], k: u64, ef: u64, mut out: Vec<Hit>) -> u64 {
+    try {
+        idx.search_into(q, k, ef, mut out)?
+        out.len()
+    } catch {
+        HnswError.DimMismatch { .. } | HnswError.BadConfig | HnswError.Blas => 0u64,
+    }
+}
+
+test "search_into allocates nothing once the index is warm (@budget 0)" {
+    let dim: u64 = 16u64
+    let idx = Hnsw.new(Config { dim: dim, m: 8u64, ef_construction: 64u64, seed: 11u64 })?
+    for i in 0..120u64 {
+        let v = gen_vec(i + 1u64, dim)
+        idx.insert(i, v.view_of())?
+    }
+    let out = Vec.with_capacity(16u64)
+    for _ in 0..16u64 { out.push(Hit { id: 0u64, score: 0.0f32 }) }
+    let q = gen_vec(4242u64, dim)
+    // warm-up: grows the reusable heaps, visited stamps and ordering scratch once
+    idx.search_into(q.view_of(), 10u64, 64u64, mut out)?
+    assert out.len() == 10u64
+    let n1 = budget_search_step(mut idx, q.view_of(), 10u64, 64u64, mut out)
+    assert n1 == 10u64
+    let n2 = budget_search_step(mut idx, q.view_of(), 10u64, 32u64, mut out)
+    assert n2 == 10u64
+}
+
+/// The README's five-line DX, kept compiling as a test.
+pub struct Embedding {
+    pub id: u64
+    pub vec: Vec<f32>,
+}
+
+test "dx: named-argument constructor and five-line flow" {
+    let idx = Hnsw.new(dim: 4u64, metric: .L2, m: 4u64, ef_construction: 32u64)?
+    let embeddings = Vec.with_capacity(3u64)
+    embeddings.push(Embedding { id: 1u64, vec: [0.0, 0.0, 0.0, 0.0] })
+    embeddings.push(Embedding { id: 2u64, vec: [1.0, 0.0, 0.0, 0.0] })
+    embeddings.push(Embedding { id: 3u64, vec: [0.0, 1.0, 0.0, 0.0] })
+    for v in embeddings { idx.insert(v.id, v.vec.view_of())? }
+    let query: [f32; 4] = [0.9, 0.1, 0.0, 0.0]
+    let hits = idx.search(query, 2u64, 8u64)?
+    assert hits[0].id == 2u64
+}

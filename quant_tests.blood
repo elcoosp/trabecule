@@ -1,0 +1,66 @@
+/// SQ8 codec: shape refusals, 4x memory, and recall recovery after full-precision rerank.
+namespace trabecule
+
+@overflow(wrap)
+priv fn qvec(seed: u64, dim: u64) -> Vec<f32> {
+    let v = Vec.with_capacity(dim)
+    let s = seed * 6364136223846793005u64 + 1442695040888963407u64
+    for _ in 0..dim {
+        s = s * 6364136223846793005u64 + 1442695040888963407u64
+        v.push((s >> 40u64).to_f32() / 16777216.0f32)
+    }
+    v
+}
+
+test "scalar8 encodes one byte per dimension and refuses bad shapes" {
+    let data = qvec(1u64, 8u64)
+    let q = Scalar8.fit(data.view_of(), 1u64, 8u64)?
+    assert q.len() == 1u64
+    assert q.bytes_per_vector() == 8u64
+    assert (try Scalar8.fit(data.view_of(), 1u64, 0u64)).is_err()
+    assert (try Scalar8.fit(data.view_of(), 2u64, 8u64)).is_err()
+}
+
+test "rerank on SQ8 candidates recovers the exact top-10" {
+    let n: u64 = 200u64
+    let dim: u64 = 16u64
+    let data = Vec.with_capacity(n * dim)
+    for i in 0..n {
+        let v = qvec(i + 7u64, dim)
+        for x in v { data.push(x) }
+    }
+    let codec = Scalar8.fit(data.view_of(), n, dim)?
+    let q = qvec(12345u64, dim)
+    let qc = Vec.with_capacity(dim)
+    codec.encode_into(q.view_of(), mut qc)
+    // approximate top-32 by code distance
+    let approx = Vec.with_capacity(n)
+    for i in 0..n { approx.push(codec.approx_l2(i, qc.view_of())) }
+    let order = Vec.with_capacity(n)
+    for i in 0..n { order.push(i.to_u32()) }
+    let a: u64 = 1u64
+    while a < n {
+        let key = order[a]
+        let b = a
+        while b > 0u64 && approx[order[b - 1u64].to_u64()] > approx[key.to_u64()] {
+            order[b] = order[b - 1u64]
+            b -= 1u64
+        }
+        order[b] = key
+        a += 1u64
+    }
+    let cand = Vec.with_capacity(32u64)
+    for i in 0..32u64 { cand.push(order[i].to_u64()) }
+    let reranked = rerank_l2(data.view_of(), dim, q.view_of(), cand.view_of(), 10u64)
+    // brute force top-10 in full precision
+    let all = Vec.with_capacity(n)
+    for i in 0..n { all.push(i) }
+    let truth = rerank_l2(data.view_of(), dim, q.view_of(), all.view_of(), 10u64)
+    let hits: u64 = 0u64
+    for t in truth {
+        for r in reranked {
+            if r.row == t.row { hits += 1u64 }
+        }
+    }
+    assert hits.to_f64() / 10.0f64 >= 0.9f64
+}

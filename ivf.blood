@@ -1,0 +1,172 @@
+/// `trabecule` IVF: `pkg/kmeans` fits `nlist` centroids (deterministic, `std.tasks.Tasks`
+/// parallel), rows land in the inverted list of their centroid, and a query scans the `nprobe`
+/// closest lists. Distances run on `blas.Blas`.
+namespace trabecule
+
+/// IVF build knobs.
+@derive(Eq, Show, Copy)
+pub struct IvfConfig {
+    pub dim: u64
+    pub nlist: u64 = 16
+    pub nprobe: u64 = 4
+    pub metric: Metric = .L2
+    pub seed: u64 = 0
+}
+
+/// Why an IVF call was refused.
+@derive(Eq, Show, Copy)
+pub enum IvfError {
+    Shape { len: u64, dim: u64 }
+    BadConfig
+    KMeans
+    Blas
+}
+
+/// The IVF index: centroids, inverted lists (flat `head`/`next` arrays) and row-major vectors.
+pub struct Ivf {
+    priv dim: u64
+    priv metric: Metric
+    priv nlist: u64
+    priv nprobe: u64
+    priv centroids: Vec<f32>
+    priv head: Vec<u32>
+    priv next: Vec<u32>
+    priv vectors: Vec<f32>
+    priv ids: Vec<u64>
+    priv assigned: Vec<u32>
+}
+
+pub fn Ivf.build(data: [f32], ids: [u64], cfg: IvfConfig) -> Ivf needs { std.tasks.Tasks } fails { IvfError } {
+    if cfg.dim == 0u64 || cfg.nlist == 0u64 { fail IvfError.BadConfig }
+    if data.len() % cfg.dim != 0u64 { fail IvfError.Shape { len: data.len(), dim: cfg.dim } }
+    let rows = data.len() / cfg.dim
+    if rows == 0u64 || ids.len() != rows { fail IvfError.Shape { len: data.len(), dim: cfg.dim } }
+    if cfg.nlist > rows { fail IvfError.BadConfig }
+    let k = cfg.nlist
+    let opts = kmeans.Options { k: k, seed: cfg.seed, init: .PlusPlus, algorithm: .Lloyd, metric: .Euclidean }
+    let fitted = kmeans.fit_f32(data, cfg.dim, opts) catch { _ => fail IvfError.KMeans }
+    let centroids = Vec.with_capacity(k * cfg.dim)
+    for i in 0..k * cfg.dim { centroids.push(fitted.centroids[i].to_f32()) }
+    let head = Vec.filled(k, 4294967295u32)
+    let next = Vec.with_capacity(rows)
+    for i in 0..rows { next.push(4294967295u32) }
+    let assigned = Vec.with_capacity(rows)
+    for i in 0..rows {
+        let c = fitted.labels[i]
+        assigned.push(c)
+        next[i] = head[c.to_u64()]
+        head[c.to_u64()] = i.to_u32()
+    }
+    let vectors = Vec.with_capacity(data.len())
+    for i in 0..data.len() { vectors.push(data[i]) }
+    let id_vec = Vec.with_capacity(ids.len())
+    for i in 0..ids.len() { id_vec.push(ids[i]) }
+    Ivf {
+        dim: cfg.dim,
+        metric: cfg.metric,
+        nlist: k,
+        nprobe: if cfg.nprobe == 0u64 { 1u64 } else { cfg.nprobe },
+        centroids: centroids,
+        head: head,
+        next: next,
+        vectors: vectors,
+        ids: id_vec,
+        assigned: assigned,
+    }
+}
+
+pub fn Ivf.len(x: Ivf) -> u64 {
+    x.ids.len()
+}
+
+pub fn Ivf.nlist(x: Ivf) -> u64 {
+    x.nlist
+}
+
+pub fn Ivf.nprobe(x: Ivf) -> u64 {
+    x.nprobe
+}
+
+pub fn Ivf.row(x: Ivf, i: u64) -> [f32] from { x } {
+    let base = i * x.dim
+    x.vectors.view_of()[base..base + x.dim]
+}
+
+pub fn Ivf.centroid(x: Ivf, c: u64) -> [f32] from { x } {
+    let base = c * x.dim
+    x.centroids.view_of()[base..base + x.dim]
+}
+
+pub fn Ivf.list_len(x: Ivf, c: u64) -> u64 {
+    let n: u64 = 0u64
+    let p = x.head[c]
+    while p != 4294967295u32 {
+        n += 1u64
+        p = x.next[p.to_u64()]
+    }
+    n
+}
+
+/// Top-`k` nearest rows by scanning the `nprobe` centroids closest to `query`.
+pub fn Ivf.search(x: Ivf, query: [f32], k: u64, nprobe: u64) -> Vec<Hit> fails { IvfError } {
+    if query.len() != x.dim { fail IvfError.Shape { len: query.len(), dim: x.dim } }
+    let hits = Vec.with_capacity(k)
+    if x.ids.len() == 0u64 || k == 0u64 { return hits }
+    let probe = if nprobe == 0u64 { x.nprobe } else { nprobe }
+    let probe_eff = if probe > x.nlist { x.nlist } else { probe }
+    provide { blas.Ref } {
+        let cd = Vec.with_capacity(x.nlist)
+        for c in 0..x.nlist {
+            let base = c * x.dim
+            let row = x.centroids.view_of()[base..base + x.dim]
+            let d = distance(x.metric, query, row) catch { _ => fail IvfError.Blas }
+            cd.push(d)
+        }
+        // argmin selection for the nprobe closest centroids
+        let chosen = Vec.with_capacity(probe_eff)
+        let used = Vec.filled(x.nlist, 0u8)
+        let step: u64 = 0
+        while step < probe_eff {
+            let best: u64 = x.nlist
+            for c in 0..x.nlist {
+                if used[c] == 0u8 {
+                    if best == x.nlist || cd[c] < cd[best] { best = c }
+                }
+            }
+            used[best] = 1u8
+            chosen.push(best)
+            step += 1u64
+        }
+        let scored = Vec.with_capacity(64)
+        for c in chosen {
+            let p = x.head[c]
+            while p != 4294967295u32 {
+                let i = p.to_u64()
+                let base = i * x.dim
+                let row = x.vectors.view_of()[base..base + x.dim]
+                let d = distance(x.metric, query, row) catch { _ => fail IvfError.Blas }
+                scored.push(Hit { id: i, score: d })
+                p = x.next[i]
+            }
+        }
+        let n = scored.len()
+        let a: u64 = 1u64
+        while a < n {
+            let key = scored[a]
+            let b = a
+            while b > 0u64 && scored[b - 1u64].score > key.score {
+                scored[b] = scored[b - 1u64]
+                b -= 1u64
+            }
+            scored[b] = key
+            a += 1u64
+        }
+        let i: u64 = 0u64
+        while i < n && i < k {
+            let h = scored[i]
+            hits.push(Hit { id: x.ids[h.id], score: h.score })
+            i += 1u64
+        }
+        hits
+    }
+}

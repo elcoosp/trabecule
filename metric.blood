@@ -1,0 +1,124 @@
+/// `trabecule` distance service: L2 / inner-product / cosine over `f32` vectors, computed on
+/// `blas.Blas` Level-1 kernels (`sdot`, `snrm2`) so a caller-provided provider (pure `blas.Ref`,
+/// or a native CBLAS layer) runs every neighbour comparison.
+namespace trabecule
+
+/// The distance a neighbour search optimises. Lower is always closer: `Ip` is `1 - dot`.
+@derive(Eq, Show, Copy)
+pub enum Metric {
+    L2
+    Ip
+    Cosine
+}
+
+pub fn Metric.code(m: Metric) -> u8 {
+    match m {
+        .L2 => 0u8,
+        .Ip => 1u8,
+        .Cosine => 2u8,
+    }
+}
+
+pub fn Metric.from_code(c: u8) -> Option<Metric> {
+    if c == 0u8 { return .Some(.L2) }
+    if c == 1u8 { return .Some(.Ip) }
+    if c == 2u8 { return .Some(.Cosine) }
+    Option.None
+}
+
+/// Squared Euclidean distance `sum (x[i] - y[i])^2`, with the difference folded through a fixed
+/// stack chunk so the accumulation stays on `blas.Blas.sdot` and allocates nothing per call.
+pub fn l2_sq(x: [f32], y: [f32]) -> f32 needs { blas.Blas } fails { blas.Error } {
+    let d = x.len()
+    if d != y.len() { fail blas.Error.DimensionOverflow }
+    let chunk: [f32; 256] = [0.0; 256]
+    let acc: f32 = 0.0
+    loop (at: u64 = 0) {
+        if at >= d { break acc }
+        let n = if d - at < 256u64 { d - at } else { 256u64 }
+        for i in 0..n { chunk[i] = x[at + i] - y[at + i] }
+        acc += blas.Blas.sdot(n, chunk, 1, chunk, 1)?
+        continue(at + n)
+    }
+}
+
+/// Inner product `sum x[i] * y[i]` on `blas.Blas.sdot`.
+pub fn dot(x: [f32], y: [f32]) -> f32 needs { blas.Blas } fails { blas.Error } {
+    if x.len() != y.len() { fail blas.Error.DimensionOverflow }
+    blas.Blas.sdot(x.len(), x, 1, y, 1)?
+}
+
+/// `1 - cos(x, y)` in `[0, 2]`. Zero-length or zero-norm inputs sit at distance `1`.
+pub fn cosine_dist(x: [f32], y: [f32]) -> f32 needs { blas.Blas } fails { blas.Error } {
+    let n = x.len()
+    if n != y.len() { fail blas.Error.DimensionOverflow }
+    let d = blas.Blas.sdot(n, x, 1, y, 1)?
+    let nx = blas.Blas.snrm2(n, x, 1)?
+    let ny = blas.Blas.snrm2(n, y, 1)?
+    let den = nx * ny
+    if den <= 0.0 { return 1.0 }
+    1.0 - d / den
+}
+
+/// Lower-is-better distance under `m`, on `blas.Blas`.
+pub fn distance(m: Metric, x: [f32], y: [f32]) -> f32 needs { blas.Blas } fails { blas.Error } {
+    match m {
+        .L2 => l2_sq(x, y)?,
+        .Ip => 1.0 - dot(x, y)?,
+        .Cosine => cosine_dist(x, y)?,
+    }
+}
+
+/// Squared Euclidean distance on `std.simd.f32x8`, eight lanes at a time; the tail stays scalar.
+/// Same formula as [[l2_sq]] without the BLAS round-trip: use it for hot inner loops, keep
+/// [[l2_sq]] as the reference.
+pub fn l2_sq_simd(x: [f32], y: [f32]) -> f32 {
+    let d = if x.len() < y.len() { x.len() } else { y.len() }
+    let acc = std.simd.f32x8.splat(0.0)
+    let at: u64 = 0
+    while at + 8u64 <= d {
+        let a = std.simd.f32x8.load_slice(x, at)
+        let b = std.simd.f32x8.load_slice(y, at)
+        let diff = std.simd.f32x8.sub(a, b)
+        acc = std.simd.f32x8.add(acc, std.simd.f32x8.mul(diff, diff))
+        at += 8u64
+    }
+    let s = std.simd.f32x8.reduce_add(acc)
+    while at < d {
+        let t = x[at] - y[at]
+        s += t * t
+        at += 1
+    }
+    s
+}
+
+/// Inner product on `std.simd.f32x8`.
+pub fn dot_simd(x: [f32], y: [f32]) -> f32 {
+    let d = if x.len() < y.len() { x.len() } else { y.len() }
+    let acc = std.simd.f32x8.splat(0.0)
+    let at: u64 = 0
+    while at + 8u64 <= d {
+        let a = std.simd.f32x8.load_slice(x, at)
+        let b = std.simd.f32x8.load_slice(y, at)
+        acc = std.simd.f32x8.add(acc, std.simd.f32x8.mul(a, b))
+        at += 8u64
+    }
+    let s = std.simd.f32x8.reduce_add(acc)
+    while at < d {
+        s += x[at] * y[at]
+        at += 1
+    }
+    s
+}
+
+/// SIMD distance for `m`: `L2` uses the f32x8 kernel, `Ip`/`Cosine` their f32x8 dot.
+pub fn distance_simd(m: Metric, x: [f32], y: [f32]) -> f32 {
+    match m {
+        .L2 => l2_sq_simd(x, y),
+        .Ip => 1.0 - dot_simd(x, y),
+        .Cosine => {
+            let den = (dot_simd(x, x) * dot_simd(y, y)).sqrt()
+            if den <= 0.0 { 1.0 } else { 1.0 - dot_simd(x, y) / den }
+        },
+    }
+}

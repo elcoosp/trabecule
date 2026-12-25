@@ -1,0 +1,153 @@
+# trabecule — Architecture
+
+> The reference ANN index for Blood: HNSW over a SIMD distance service on `blas.Blas`,
+> graph invariants model-checked in-language with `pkg/verify`, IVF on `pkg/kmeans`,
+> SQ8 scalar quantization with exact rerank, deterministic content-addressed snapshots.
+> No GC, no `unsafe`, no FFI, no simulation.
+
+## 1. What this is
+
+`trabecule` is a ANN (approximate nearest neighbour) library written in pure Blood. It owns
+the index algorithms and *borrows* every systems primitive from Blood's own substrate:
+
+| Need | Substrate (not reimplemented) | Where trabecule calls it |
+| --- | --- | --- |
+| L2 / inner-product / cosine distance | `pkg/blas` — `blas.Blas` (`sdot`, `snrm2`) via `blas.Ref` | `metric.blood` (`l2_sq`, `dot`, `cosine_dist`, `distance`) |
+| SIMD inner loops | `std.simd` (`f32x8`, `i8x32` for quantized kernels) | `metric.blood` (`l2_sq_simd`, `dot_simd`), `quant.blood` |
+| IVF clustering | `pkg/kmeans` (`fit_f32`, `Options`) | `ivf.blood` (`Ivf.build`) |
+| Parallel build | `std.tasks.Tasks` (`PoolTasks`) | through `pkg/kmeans` (`caps: [.Scheduler]`) |
+| Graph invariants proof + mutation gate | `pkg/verify` (`Model`, `spec`, `try_explore`, `Proof`, `breaks`) | `verify_model_tests.blood` |
+| Content addressing | `std.hash` (`blake3`) | `store.blood` (`to_bytes` digest, `content_hash`) |
+| Persistence bytes | `std.bytes.Bytes` | `store.blood` |
+| Allocation budget proof | `@budget(max_heap_allocs: 0)` | `hnsw_tests.blood` (`budget_search_step`) |
+
+No reimplementation of blas, kmeans, simd, arena, soa, gguf, arrow, sketch or verify lives here.
+
+## 2. Module map
+
+```
+package trabecule  (one package, one namespace; files are the conceptual modules)
+
+metric.blood     Metric {L2, Ip, Cosine}, distance() on blas.Blas, f32x8 SIMD kernels
+hnsw.blood       Hnsw: flat SoA graph, slot arena for links, greedy + beam search,
+                 heuristic neighbour selection, tombstones, validate(), brute_force(), recall_at()
+quant.blood      Scalar8: per-dimension affine SQ8 codec + full-precision rerank_l2()
+ivf.blood        Ivf: pkg/kmeans centroids, flat inverted lists, nprobe search
+store.blood      to_bytes / from_bytes / content_hash / save / load (magic TRAB v1, BLAKE3 trailer)
+*_tests.blood    unit + integration + budget + model gates (sibling naming convention)
+ledger_tests.blood  measured recall@k / QPS ledger (prints JSON lines)
+```
+
+The design vocabulary from the mission maps 1:1 onto these files: `trabecule.metric`,
+`trabecule.hnsw`, `trabecule.ivf`, `trabecule.quant`, `trabecule.store`, plus the verification
+model (`verify_model_tests.blood`) and the ledger (`ledger_tests.blood`). `trabecule.filter`
+(filtered ANN, ColBERT MaxSim), `trabecule.wasm` and `trabecule.obs` are planned in
+[ROADMAP.md](ROADMAP.md) and not shipped in v0.1.0 — they are called out as open, never claimed.
+
+## 3. HNSW design (hnsw.blood)
+
+Port of the canonical `hnswlib` algorithm onto flat buffers:
+
+```
+Config { dim, metric = .L2, m = 16, ef_construction = 200, seed = 0 }
+Hnsw.new(dim: 384, metric: .Cosine, m: 16, ef_construction: 200)
+```
+
+- **Vectors.** `vectors: Vec<f32>` row-major `n * dim` (SoA-friendly, cache-linear per node).
+- **Levels.** `levels: Vec<u8>`; the draw is geometric, `floor(-ln(u) * 1/ln(M))`, capped at
+  `LEVEL_CAP = 16`, from a SplitMix64 stream seeded by `Config.seed` (deterministic builds).
+- **Adjacency = slot arena.** Every node-layer list is a singly linked list in two flat arrays
+  (`slot_to`, `slot_next`), with a free list (`slot_free`) recycling pruned slots. Heads:
+  `head0` (layer 0, dense) and `up_heads` (layers >= 1, allocated per node via `up_base`).
+  `NONE = 0xFFFF_FFFF`. No per-node `Vec`, no GC, one arena.
+- **Insert.** Greedy descent (`greedy`) from `max_level` down to `level + 1`; for each layer
+  from `min(level, max_level)` down to 0: `search_layer(ef_construction)` (binary heaps over
+  reused scratch), `select_heuristic` (hnswlib's heuristic: keep `e` only if no already-selected
+  neighbour is closer to `e` than the base is, then backfill rejected candidates), `link_set`
+  on the new node, mutual links back with pruning to `2M` (layer 0) / `M` (upper layers).
+- **Search.** Greedy descent to layer 1, then `search_layer(ef)` on layer 0; results are sorted
+  ascending and tombstoned nodes are skipped. `ef` is clamped to at least `k`.
+- **Visited pool.** `visits: Vec<u32>` holds one stamp per node; `stamp` increments per call
+  (reset at `u32.MAX`). No per-query visited allocation.
+- **Zero-alloc search.** `Hnsw.search_into(query, k, ef, out)` reuses the candidate min-heap
+  (`ch_*`), result max-heap (`rh_*`), neighbour scratch (`sc_*`), ordering scratch (`ord`) and
+  `visits`; after one warm-up call with the same `ef`, a search allocates **0 bytes**
+  (proved by `@budget(max_heap_allocs: 0)` in `hnsw_tests.blood`).
+- **Updates / deletes.** `insert` appends a node; `remove(id)` sets tombstone flags per matching
+  node (searches skip tombstones, the graph stays navigable). `live_len()` counts live nodes.
+- **Invariants (`Hnsw.validate`)** — degree `<= 2M` on layer 0, `<= M` above, `level < LEVEL_CAP`,
+  upper-heads present for `level >= 1`, entry point sits at `max_level`, and **every live node
+  reachable from the entry point along layer-0 links**. Link symmetry is reported
+  (`asymmetric_links`) but not required: pruning may drop a backlink, exactly as in hnswlib.
+
+## 4. Distance service (metric.blood)
+
+- `distance(metric, x, y)` runs on `blas.Blas`: `l2_sq` folds the difference through a 256-float
+  stack chunk and calls `sdot`; `dot` calls `sdot`; `cosine_dist` calls `sdot` + `snrm2`.
+  A caller-provided `blas.cblas.Live` would slot in unchanged (`needs { blas.Blas }` is a seam,
+  not a hard dependency).
+- `l2_sq_simd` / `dot_simd` use `std.simd.f32x8` eight lanes at a time with a scalar tail.
+  `distance_simd` picks the SIMD kernel per metric.
+- All entry points of the index `provide { blas.Ref }` today, so `idx.search(...)` needs no
+  effect wiring for the caller.
+
+## 5. Quantization (quant.blood)
+
+`Scalar8.fit(data, rows, dim)` learns per-dimension `[min, max]` ranges (shared by the index,
+not per vector), encodes every row to `i8` (1 byte/dimension → 4x smaller than `f32`),
+`approx_l2` dequantizes the component difference with the shared scale (f32x8 kernel), and
+`rerank_l2` reorders candidate rows with exact full-precision L2.
+
+## 6. IVF (ivf.blood)
+
+`Ivf.build(data, ids, IvfConfig)` calls `kmeans.fit_f32` (k-means++, Lloyd, deterministic from
+`seed`, parallel via `std.tasks.Tasks`) and links rows into inverted lists with a flat
+`head`/`next` array. `Ivf.search(query, k, nprobe)` ranks centroids with `distance`, scans the
+`nprobe` closest lists and returns top-k. With `nprobe == nlist` the result equals brute force.
+
+## 7. Store format (store.blood)
+
+```
+offset  size            field
+0       4               magic "TRAB"
+4       1               format version (1)
+5       1               Metric code (0 L2, 1 Ip, 2 Cosine)
+6       2               reserved (0)
+8       8               dim            (u64 LE)
+16      8               m              (u64 LE)
+24      8               ef_construction(u64 LE)
+32      8               seed           (u64 LE)
+40      8               n              (u64 LE)
+48      n * (9 + 4*dim) id u64 LE | deleted u8 | dim * f32 LE (bit pattern)
+end-32  32              BLAKE3 of the payload
+```
+
+`from_bytes` verifies the digest before reading, then re-inserts rows in order under the same
+seed, so the rebuilt graph is the same graph: `from_bytes(to_bytes(idx)).to_bytes() == to_bytes(idx)`
+byte-for-byte (`store_tests.blood`), and `content_hash` is the address of that payload.
+
+## 8. Verification strategy
+
+- **Model proof (hook).** `verify_model_tests.blood` models the HNSW mutual-link rule over the
+  three pair edges of a 3-node graph (state `u8`, 8 reachable states) with the degree guard
+  `deg <= cap`. `verify.spec.try_explore` is exhaustive, so `Proof.Proved` is a proof.
+  The cap was checked at `2` (the real layer-0 bound for 3 nodes) and `0` (edge-free).
+- **Mutation gate.** The same model with the degree guard removed (`bug: true`, cap `1`) is
+  `Proof.Violated` and `verify.breaks("drop_degree_guard", ...)` must answer `Caught`.
+- **Runtime invariants.** `Hnsw.validate()` runs on every built index in tests: degree bounds,
+  level consistency, entry point, reachability.
+- **Recall gates.** rec against `brute_force` over the same index (tests) and the measured
+  ledger ([bench/ledger.jsonl](bench/ledger.jsonl), [CLAIMS.md](CLAIMS.md)).
+- **Allocation gates.** `@budget(max_heap_allocs: 0)` over a warm `search_into`.
+- **Format gates.** Digest refusal on a flipped byte, byte-identity round-trip, disk round-trip
+  through `TempDir`.
+
+## 9. What is NOT here yet (honest gaps)
+
+- `trabecule.filter` (filtered ANN, hybrid sparse+dense, ColBERT MaxSim) — W5, not shipped.
+- `trabecule.wasm` (on-device browser index) — W6, not shipped. Nothing in the code claims it.
+- PQ / OPQ quantization, rerank pipeline on top of IVF-PQ — W4, not shipped (SQ8 is).
+- Parallel HNSW build inside the index (neighbours insert) — W7; `pkg/kmeans` parallelism is used
+  by IVF today.
+- `gguf` / `arrow` loaders — W6, not shipped.
+- Differential benchmark vs hnswlib / USearch and SIFT1M numbers — W7, not measured yet.

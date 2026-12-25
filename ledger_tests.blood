@@ -1,0 +1,57 @@
+/// Recall / QPS ledger: one JSON line per `ef` over a seeded synthetic corpus, measured with the
+/// real `blas.Ref` distance path. Run with `blood test ledger.blood -k ledger --show-output`.
+namespace trabecule
+
+@overflow(wrap)
+priv fn lvec(seed: u64, dim: u64) -> Vec<f32> {
+    let v = Vec.with_capacity(dim)
+    let s = seed * 6364136223846793005u64 + 1442695040888963407u64
+    for _ in 0..dim {
+        s = s * 6364136223846793005u64 + 1442695040888963407u64
+        v.push((s >> 40u64).to_f32() / 16777216.0f32)
+    }
+    v
+}
+
+test "ledger" {
+    provide { std.sys.Clock.Live } {
+        let dim: u64 = 16u64
+        let n: u64 = 800u64
+        let k: u64 = 10u64
+        let nq: u64 = 20u64
+        let idx = Hnsw.new(Config { dim: dim, metric: .L2, m: 16u64, ef_construction: 100u64, seed: 42u64 })?
+        let tbuild = std.time.Timer.start()
+        for i in 0..n {
+            let v = lvec(i + 1u64, dim)
+            idx.insert(i, v.view_of())?
+        }
+        let build_ms = tbuild.elapsed_ns() / 1000000u64
+        let inv = idx.validate()
+        dbg(std.text.join([
+            "{\"kind\":\"build\",\"n\":", std.text.show(n), ",\"dim\":", std.text.show(dim),
+            ",\"m\":16,\"ef_construction\":100,\"build_ms\":", std.text.show(build_ms),
+            ",\"unreachable\":", std.text.show(inv.unreachable), "}",
+        ], ""))
+        let efs: [u64; 3] = [16u64, 32u64, 64u64]
+        for e in efs {
+            let total: f64 = 0.0f64
+            let total_ns: u64 = 0u64
+            for q in 0..nq {
+                let qv = lvec(900000u64 + q, dim)
+                let t = std.time.Timer.start()
+                let got = idx.search(qv.view_of(), k, e)?
+                total_ns += t.elapsed_ns()
+                let want = idx.brute_force(qv.view_of(), k)?
+                total += recall_at(got.view_of(), want.view_of())
+            }
+            let recall = total / nq.to_f64()
+            let qps = if total_ns == 0u64 { 0.0f64 } else { nq.to_f64() * 1000000000.0f64 / total_ns.to_f64() }
+            dbg(std.text.join([
+                "{\"kind\":\"search\",\"n\":", std.text.show(n), ",\"dim\":", std.text.show(dim),
+                ",\"k\":", std.text.show(k), ",\"ef\":", std.text.show(e),
+                ",\"recall_at_k\":", std.text.show(recall), ",\"qps\":", std.text.show(qps), "}",
+            ], ""))
+            if e == 64u64 { assert recall >= 0.9f64 }
+        }
+    }
+}

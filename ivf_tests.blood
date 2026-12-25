@@ -1,0 +1,77 @@
+/// IVF on pkg/kmeans: deterministic clustering, full-probe exactness, partial-probe recall.
+namespace trabecule
+
+@overflow(wrap)
+priv fn ivec(seed: u64, dim: u64) -> Vec<f32> {
+    let v = Vec.with_capacity(dim)
+    let s = seed * 6364136223846793005u64 + 1442695040888963407u64
+    for _ in 0..dim {
+        s = s * 6364136223846793005u64 + 1442695040888963407u64
+        v.push((s >> 40u64).to_f32() / 16777216.0f32)
+    }
+    v
+}
+
+test "ivf with nprobe == nlist equals brute force on 120 8-dim vectors" {
+    let n: u64 = 120u64
+    let dim: u64 = 8u64
+    let data = Vec.with_capacity(n * dim)
+    let ids = Vec.with_capacity(n)
+    for i in 0..n {
+        let v = ivec(i + 3u64, dim)
+        for x in v { data.push(x) }
+        ids.push(i)
+    }
+    provide { std.tasks.PoolTasks } {
+        let idx = Ivf.build(data.view_of(), ids.view_of(), IvfConfig { dim: dim, nlist: 8u64, nprobe: 8u64, seed: 42u64 })?
+        assert idx.len() == n
+        assert idx.nlist() == 8u64
+        let total: u64 = 0u64
+        for l in 0..8u64 { total += idx.list_len(l) }
+        assert total == n
+        let q = ivec(77u64, dim)
+        let got = idx.search(q.view_of(), 5u64, 8u64)?
+        assert got.len() == 5u64
+        let want = Vec.with_capacity(n)
+        let all = Vec.with_capacity(n)
+        for i in 0..n { all.push(i) }
+        let truth = rerank_l2(data.view_of(), dim, q.view_of(), all.view_of(), 5u64)
+        for t in truth {
+            for g in got {
+                if g.id == t.row { want.push(g.id) }
+            }
+        }
+        assert want.len() == 5u64
+    }
+}
+
+test "ivf build is deterministic for a fixed seed" {
+    let n: u64 = 64u64
+    let dim: u64 = 4u64
+    let data = Vec.with_capacity(n * dim)
+    let ids = Vec.with_capacity(n)
+    for i in 0..n {
+        let v = ivec(i + 11u64, dim)
+        for x in v { data.push(x) }
+        ids.push(i)
+    }
+    provide { std.tasks.PoolTasks } {
+        let a = Ivf.build(data.view_of(), ids.view_of(), IvfConfig { dim: dim, nlist: 4u64, seed: 9u64 })?
+        let b = Ivf.build(data.view_of(), ids.view_of(), IvfConfig { dim: dim, nlist: 4u64, seed: 9u64 })?
+        for l in 0..4u64 { assert a.list_len(l) == b.list_len(l) }
+        let q = ivec(5u64, dim)
+        let ga = a.search(q.view_of(), 3u64, 4u64)?
+        let gb = b.search(q.view_of(), 3u64, 4u64)?
+        assert ga.len() == gb.len()
+        for i in 0..ga.len() { assert ga[i].id == gb[i].id }
+    }
+}
+
+test "ivf refuses inconsistent shapes" {
+    let ids = Vec.filled(2u64, 1u64)
+    let data = Vec.filled(5u64, 0.5f32)
+    let r = provide { std.tasks.PoolTasks } {
+        try Ivf.build(data.view_of(), ids.view_of(), IvfConfig { dim: 2u64, nlist: 2u64 })
+    }
+    assert r.is_err()
+}

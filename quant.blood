@@ -1,0 +1,168 @@
+/// `trabecule` scalar quantization: per-dimension affine SQ8 (`i8` codes, 4x smaller than `f32`)
+/// with an exact full-precision rerank of the top candidates.
+namespace trabecule
+
+/// Why a quantization call was refused.
+@derive(Eq, Show, Copy)
+pub enum QuantError {
+    Shape { len: u64, dim: u64 }
+    Empty
+}
+
+/// Per-dimension affine SQ8 codec over `rows` vectors of `dim` components.
+pub struct Scalar8 {
+    priv dim: u64
+    priv rows: u64
+    priv mins: Vec<f32>
+    priv scales: Vec<f32>
+    priv codes: Vec<i8>
+}
+
+/// Fits per-dimension `[min, max]` ranges on `data` (`rows * dim`, row-major) and encodes every
+/// row to one `i8` per component.
+pub fn Scalar8.fit(data: [f32], rows: u64, dim: u64) -> Scalar8 fails { QuantError } {
+    if dim == 0u64 || rows == 0u64 || data.len() != rows * dim {
+        fail QuantError.Shape { len: data.len(), dim: dim }
+    }
+    let mins = Vec.with_capacity(dim)
+    let scales = Vec.with_capacity(dim)
+    for d in 0..dim {
+        let lo = data[d]
+        let hi = data[d]
+        for r in 1..rows {
+            let x = data[r * dim + d]
+            if x < lo { lo = x }
+            if x > hi { hi = x }
+        }
+        let span = hi - lo
+        mins.push(lo)
+        scales.push(if span <= 0.0f32 { 1.0f32 } else { span / 254.0f32 })
+    }
+    let codes = Vec.with_capacity(rows * dim)
+    for r in 0..rows {
+        for d in 0..dim {
+            codes.push(encode_one(data[r * dim + d], mins[d], scales[d]))
+        }
+    }
+    Scalar8 { dim: dim, rows: rows, mins: mins, scales: scales, codes: codes }
+}
+
+priv fn encode_one(x: f32, lo: f32, scale: f32) -> i8 {
+    let t = (x - lo) / scale
+    let u = if t < 0.0f32 { 0u64 } else if t > 254.0f32 { 254u64 } else { (t + 0.5f32).to_u64() }
+    let signed = u.to_i64() - 127i64
+    signed.to_i8()
+}
+
+pub fn Scalar8.len(q: Scalar8) -> u64 {
+    q.rows
+}
+
+pub fn Scalar8.dim(q: Scalar8) -> u64 {
+    q.dim
+}
+
+/// Bytes each encoded vector occupies (`dim` codes; the range table is shared by the index).
+pub fn Scalar8.bytes_per_vector(q: Scalar8) -> u64 {
+    q.dim
+}
+
+pub fn Scalar8.mins(q: Scalar8) -> [f32] {
+    q.mins.view_of()
+}
+
+pub fn Scalar8.scales(q: Scalar8) -> [f32] {
+    q.scales.view_of()
+}
+
+/// The stored code of row `i`, component `d`.
+pub fn Scalar8.code(q: Scalar8, i: u64, d: u64) -> i8 {
+    q.codes[i * q.dim + d]
+}
+
+/// Quantizes `v` into `out` (cleared first) with this codec's shared range table.
+pub fn Scalar8.encode_into(q: Scalar8, v: [f32], mut out: Vec<i8>) {
+    out.clear()
+    for d in 0..q.dim { out.push(encode_one(v[d], q.mins[d], q.scales[d])) }
+}
+
+/// Approximate Euclidean distance between row `i` and an already encoded query `qc`: each
+/// component difference is dequantized with the shared per-dimension scale.
+pub fn Scalar8.approx_l2(q: Scalar8, i: u64, qc: [i8]) -> f32 {
+    let base = i * q.dim
+    let acc = std.simd.f32x8.splat(0.0)
+    let d: u64 = 0u64
+    while d + 8u64 <= q.dim {
+        let c = std.simd.f32x8.from_array([
+            (q.codes[base + d].to_f32() - qc[d].to_f32()) * q.scales[d],
+            (q.codes[base + d + 1u64].to_f32() - qc[d + 1u64].to_f32()) * q.scales[d + 1u64],
+            (q.codes[base + d + 2u64].to_f32() - qc[d + 2u64].to_f32()) * q.scales[d + 2u64],
+            (q.codes[base + d + 3u64].to_f32() - qc[d + 3u64].to_f32()) * q.scales[d + 3u64],
+            (q.codes[base + d + 4u64].to_f32() - qc[d + 4u64].to_f32()) * q.scales[d + 4u64],
+            (q.codes[base + d + 5u64].to_f32() - qc[d + 5u64].to_f32()) * q.scales[d + 5u64],
+            (q.codes[base + d + 6u64].to_f32() - qc[d + 6u64].to_f32()) * q.scales[d + 6u64],
+            (q.codes[base + d + 7u64].to_f32() - qc[d + 7u64].to_f32()) * q.scales[d + 7u64],
+        ])
+        acc = std.simd.f32x8.add(acc, std.simd.f32x8.mul(c, c))
+        d += 8u64
+    }
+    let s = std.simd.f32x8.reduce_add(acc)
+    while d < q.dim {
+        let x = (q.codes[base + d].to_f32() - qc[d].to_f32()) * q.scales[d]
+        s += x * x
+        d += 1u64
+    }
+    s
+}
+
+/// Top-`k` exact neighbours of `query` among the candidate rows (`cand` holds row indices):
+/// the rerank step that restores full-precision ordering after an approximate pass.
+@derive(Eq, Show, Copy)
+pub struct Candidate {
+    pub row: u64
+    pub score: f32
+}
+
+pub fn rerank_l2(data: [f32], dim: u64, query: [f32], cand: [u64], k: u64) -> Vec<Candidate> {
+    let scored = Vec.with_capacity(cand.len())
+    for i in 0..cand.len() {
+        let row = cand[i]
+        let base = row * dim
+        let acc = std.simd.f32x8.splat(0.0)
+        let d: u64 = 0u64
+        while d + 8u64 <= dim {
+            let a = std.simd.f32x8.load_slice(data, base + d)
+            let b = std.simd.f32x8.load_slice(query, d)
+            let diff = std.simd.f32x8.sub(a, b)
+            acc = std.simd.f32x8.add(acc, std.simd.f32x8.mul(diff, diff))
+            d += 8u64
+        }
+        let s = std.simd.f32x8.reduce_add(acc)
+        while d < dim {
+            let t = data[base + d] - query[d]
+            s += t * t
+            d += 1u64
+        }
+        scored.push(Candidate { row: row, score: s })
+    }
+    // insertion sort ascending by score
+    let n = scored.len()
+    let a: u64 = 1u64
+    while a < n {
+        let key = scored[a]
+        let b = a
+        while b > 0u64 && scored[b - 1u64].score > key.score {
+            scored[b] = scored[b - 1u64]
+            b -= 1u64
+        }
+        scored[b] = key
+        a += 1u64
+    }
+    let out = Vec.with_capacity(k)
+    let i: u64 = 0u64
+    while i < n && i < k {
+        out.push(scored[i])
+        i += 1u64
+    }
+    out
+}
