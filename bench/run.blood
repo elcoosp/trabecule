@@ -1,0 +1,88 @@
+/// Measured HNSW ledger sweep: builds a seeded SplitMix64 corpus, measures build time and
+/// recall@k / QPS for each ef, prints one ledger JSON line per measurement and writes
+/// `bench/ledger.jsonl`. Run from the package root: `blood run bench/run.blood`.
+/// `TRABECULE_BENCH_N` overrides the corpus size (default 300).
+namespace trabecule
+
+@overflow(wrap)
+priv fn bench_mix(x: u64) -> u64 {
+    let a = (x ^ (x >> 30u64)) * 0xbf58476d1ce4e5b9u64
+    let b = (a ^ (a >> 27u64)) * 0x94d049bb133111ebu64
+    b ^ (b >> 31u64)
+}
+
+@overflow(wrap)
+priv fn synth_vec(seed: u64, dim: u64) -> Vec<f32> {
+    let v = Vec.with_capacity(dim)
+    let st = seed
+    for _ in 0..dim {
+        st = st + 0x9e3779b97f4a7c15u64
+        let z = bench_mix(st)
+        v.push((z >> 40u64).to_f32() / 16777216.0f32)
+    }
+    v
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let env_n = std.sys.Env.var("TRABECULE_BENCH_N")
+    let n = if env_n is .Some(raw) { std.num.parse_u64(raw) ?? 300u64 } else { 300u64 }
+    let dim: u64 = 16u64
+    let k: u64 = 10u64
+    let nq: u64 = 20u64
+    let m: u64 = 16u64
+    let ef_construction: u64 = 100u64
+    let efs: [u64; 4] = [8u64, 16u64, 32u64, 64u64]
+    try {
+        let idx = Hnsw.new(Config {
+            dim: dim,
+            metric: .L2,
+            m: m,
+            ef_construction: ef_construction,
+            seed: 42u64,
+        })?
+        let tbuild = std.time.Timer.start()
+        for i in 0..n {
+            let v = synth_vec(i + 1u64, dim)
+            idx.insert(i, v.view_of())?
+        }
+        let build_ms = tbuild.elapsed_ns() / 1000000u64
+        let inv = idx.validate()
+        let out = ""
+        let build_line = BuildRow {
+            n: n,
+            dim: dim,
+            m: m,
+            ef_construction: ef_construction,
+            build_ms: build_ms,
+            unreachable: inv.unreachable,
+        }.json()
+        out.push(build_line)
+        out.push("\n")
+        std.sys.Stdio.write_out("$build_line\n")?
+        for e in efs {
+            let total: f64 = 0.0f64
+            let total_ns: u64 = 0u64
+            for q in 0..nq {
+                let qv = synth_vec(900000u64 + q, dim)
+                let t = std.time.Timer.start()
+                let got = idx.search(qv.view_of(), k, e)?
+                total_ns += t.elapsed_ns()
+                let want = idx.brute_force(qv.view_of(), k)?
+                total += recall_at(got.view_of(), want.view_of())
+            }
+            let recall = total / nq.to_f64()
+            let qps = if total_ns == 0u64 { 0.0f64 } else { nq.to_f64() * 1000000000.0f64 / total_ns.to_f64() }
+            let line = SearchRow { n: n, dim: dim, k: k, ef: e, recall_at_k: recall, qps: qps }.json()
+            out.push(line)
+            out.push("\n")
+            std.sys.Stdio.write_out("$line\n")?
+        }
+        std.sys.write_text("bench/ledger.jsonl", out)?
+        0u8
+    } catch {
+        HnswError.DimMismatch { .. } => 2u8,
+        HnswError.BadConfig => 2u8,
+        HnswError.Blas => 2u8,
+        std.sys.IoError { .. } => 1u8,
+    }
+}

@@ -1,0 +1,99 @@
+/// Observation ledger rows: one JSON object per measured build or search point, plus the
+/// percentile, mean-recall and SLO helpers the bench harness and the claims use.
+namespace trabecule
+
+/// One measured HNSW build: corpus shape, build knobs, wall time and reachability.
+@derive(Eq, Show, Copy)
+pub struct BuildRow {
+    pub n: u64
+    pub dim: u64
+    pub m: u64
+    pub ef_construction: u64
+    pub build_ms: u64
+    pub unreachable: u64
+}
+
+/// One measured search sweep point: recall@k and queries per second at an `ef`.
+@derive(Eq, Show, Copy)
+pub struct SearchRow {
+    pub n: u64
+    pub dim: u64
+    pub k: u64
+    pub ef: u64
+    pub recall_at_k: f64
+    pub qps: f64
+}
+
+/// Service-level objective a [[SearchRow]] is checked against.
+@derive(Eq, Show, Copy)
+pub struct Slo {
+    pub min_recall: f64
+    pub min_qps: f64
+}
+
+/// The ledger JSON line for a [[BuildRow]].
+pub fn BuildRow.json(r: BuildRow) -> str {
+    let out = ""
+    out.push("{\"kind\":\"build\",\"n\":")
+    std.text.push_u64(mut out, r.n)
+    out.push(",\"dim\":")
+    std.text.push_u64(mut out, r.dim)
+    out.push(",\"m\":")
+    std.text.push_u64(mut out, r.m)
+    out.push(",\"ef_construction\":")
+    std.text.push_u64(mut out, r.ef_construction)
+    out.push(",\"build_ms\":")
+    std.text.push_u64(mut out, r.build_ms)
+    out.push(",\"unreachable\":")
+    std.text.push_u64(mut out, r.unreachable)
+    out.push("}")
+    out
+}
+
+/// The ledger JSON line for a [[SearchRow]].
+pub fn SearchRow.json(r: SearchRow) -> str {
+    let out = ""
+    out.push("{\"kind\":\"search\",\"n\":")
+    std.text.push_u64(mut out, r.n)
+    out.push(",\"dim\":")
+    std.text.push_u64(mut out, r.dim)
+    out.push(",\"k\":")
+    std.text.push_u64(mut out, r.k)
+    out.push(",\"ef\":")
+    std.text.push_u64(mut out, r.ef)
+    out.push(",\"recall_at_k\":")
+    out.push(std.text.show(r.recall_at_k))
+    out.push(",\"qps\":")
+    out.push(std.text.show(r.qps))
+    out.push("}")
+    out
+}
+
+/// Linear-interpolated percentile of an ascending `sorted` slice; `p` is clamped to `[0, 1]`
+/// and an empty slice answers `0.0`.
+pub fn percentile(sorted: [f64], p: f64) -> f64 {
+    let n = sorted.len()
+    if n == 0u64 { return 0.0f64 }
+    let cp = if p < 0.0f64 { 0.0f64 } else if p > 1.0f64 { 1.0f64 } else { p }
+    let pos = cp * (n - 1u64).to_f64()
+    let lo = pos.to_u64()
+    let frac = pos - lo.to_f64()
+    let hi = if lo + 1u64 < n { lo + 1u64 } else { lo }
+    sorted[lo] + (sorted[hi] - sorted[lo]) * frac
+}
+
+/// Arithmetic mean of per-query recalls; an empty slice answers `0.0`.
+pub fn recall_mean(recalls: [f64]) -> f64 {
+    let n = recalls.len()
+    if n == 0u64 { return 0.0f64 }
+    let total: f64 = 0.0f64
+    for r in recalls {
+        total += r
+    }
+    total / n.to_f64()
+}
+
+/// Whether a measured search row clears both the recall floor and the throughput floor.
+pub fn SearchRow.meets(r: SearchRow, s: Slo) -> bool {
+    r.recall_at_k >= s.min_recall && r.qps >= s.min_qps
+}

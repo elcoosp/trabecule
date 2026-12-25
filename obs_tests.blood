@@ -1,0 +1,133 @@
+/// obs ledger shape, percentile math, SLO checks, and a tiny real HNSW run round-trip.
+namespace trabecule
+
+@overflow(wrap)
+priv fn vec_at(seed: u64, dim: u64) -> Vec<f32> {
+    let v = Vec.with_capacity(dim)
+    let s = seed * 6364136223846793005u64 + 1442695040888963407u64
+    for _ in 0..dim {
+        s = s * 6364136223846793005u64 + 1442695040888963407u64
+        v.push((s >> 40u64).to_f32() / 16777216.0f32)
+    }
+    v
+}
+
+test "BuildRow.json matches the ledger line shape" {
+    let r = BuildRow {
+        n: 800u64,
+        dim: 16u64,
+        m: 16u64,
+        ef_construction: 100u64,
+        build_ms: 10616u64,
+        unreachable: 0u64,
+    }
+    let j = r.json()
+    assert j.starts_with("{\"kind\":\"build\",")
+    assert j.ends_with("}")
+    assert j.contains("\"n\":800,")
+    assert j.contains("\"dim\":16,")
+    assert j.contains("\"m\":16,")
+    assert j.contains("\"ef_construction\":100,")
+    assert j.contains("\"build_ms\":10616,")
+    assert j.contains("\"unreachable\":0")
+}
+
+test "SearchRow.json matches the ledger line shape" {
+    let r = SearchRow {
+        n: 800u64,
+        dim: 16u64,
+        k: 10u64,
+        ef: 32u64,
+        recall_at_k: 0.5f64,
+        qps: 2249.5f64,
+    }
+    let j = r.json()
+    assert j.starts_with("{\"kind\":\"search\",")
+    assert j.ends_with("}")
+    assert j.contains("\"n\":800,")
+    assert j.contains("\"dim\":16,")
+    assert j.contains("\"k\":10,")
+    assert j.contains("\"ef\":32,")
+    assert j.contains("\"recall_at_k\":0.5,")
+    assert j.contains("\"qps\":2249.5")
+}
+
+test "percentile interpolates on a known ascending array" {
+    let xs = Vec.with_capacity(4)
+    xs.push(1.0f64)
+    xs.push(2.0f64)
+    xs.push(3.0f64)
+    xs.push(4.0f64)
+    assert percentile(xs.view_of(), 0.0f64) == 1.0f64
+    assert percentile(xs.view_of(), 0.25f64) == 1.75f64
+    assert percentile(xs.view_of(), 0.5f64) == 2.5f64
+    assert percentile(xs.view_of(), 1.0f64) == 4.0f64
+    assert percentile(xs.view_of(), -1.0f64) == 1.0f64
+    assert percentile(xs.view_of(), 2.0f64) == 4.0f64
+    let empty = Vec.with_capacity(0)
+    assert percentile(empty.view_of(), 0.5f64) == 0.0f64
+}
+
+test "recall_mean averages recalls and is zero on empty" {
+    let rs = Vec.with_capacity(3)
+    rs.push(0.5f64)
+    rs.push(1.0f64)
+    rs.push(0.0f64)
+    assert recall_mean(rs.view_of()) == 0.5f64
+    let empty = Vec.with_capacity(0)
+    assert recall_mean(empty.view_of()) == 0.0f64
+}
+
+test "SLO pass and fail on recall and qps floors" {
+    let slo = Slo { min_recall: 0.9f64, min_qps: 100.0f64 }
+    let good = SearchRow { n: 300u64, dim: 16u64, k: 10u64, ef: 32u64, recall_at_k: 0.95f64, qps: 500.0f64 }
+    let low_recall = SearchRow { n: 300u64, dim: 16u64, k: 10u64, ef: 8u64, recall_at_k: 0.8f64, qps: 500.0f64 }
+    let low_qps = SearchRow { n: 300u64, dim: 16u64, k: 10u64, ef: 64u64, recall_at_k: 0.99f64, qps: 50.0f64 }
+    assert good.meets(slo)
+    assert !low_recall.meets(slo)
+    assert !low_qps.meets(slo)
+}
+
+test "obs rows round-trip a tiny real HNSW run" {
+    provide { std.sys.Clock.Live } {
+        let dim: u64 = 4u64
+        let n: u64 = 30u64
+        let idx = Hnsw.new(Config { dim: dim, metric: .L2, m: 4u64, ef_construction: 32u64, seed: 5u64 })?
+        let tbuild = std.time.Timer.start()
+        for i in 0..n {
+            let v = vec_at(i + 1u64, dim)
+            idx.insert(i, v.view_of())?
+        }
+        let build_ms = tbuild.elapsed_ns() / 1000000u64
+        let inv = idx.validate()
+        let b = BuildRow {
+            n: n,
+            dim: dim,
+            m: 4u64,
+            ef_construction: 32u64,
+            build_ms: build_ms,
+            unreachable: inv.unreachable,
+        }
+        let bj = b.json()
+        let bj_want = std.text.join([
+            "{\"kind\":\"build\",\"n\":", std.text.show(n), ",\"dim\":", std.text.show(dim),
+            ",\"m\":4,\"ef_construction\":32,\"build_ms\":", std.text.show(build_ms),
+            ",\"unreachable\":", std.text.show(inv.unreachable), "}",
+        ], "")
+        assert bj == bj_want
+
+        let qv = vec_at(9000u64, dim)
+        let got = idx.search(qv.view_of(), 5u64, 16u64)?
+        let want = idx.brute_force(qv.view_of(), 5u64)?
+        let recall = recall_at(got.view_of(), want.view_of())
+        assert recall >= 0.0f64 && recall <= 1.0f64
+        let s = SearchRow { n: n, dim: dim, k: 5u64, ef: 16u64, recall_at_k: recall, qps: 123.5f64 }
+        let sj = s.json()
+        let sj_want = std.text.join([
+            "{\"kind\":\"search\",\"n\":", std.text.show(n), ",\"dim\":", std.text.show(dim),
+            ",\"k\":5,\"ef\":16,\"recall_at_k\":", std.text.show(recall),
+            ",\"qps\":", std.text.show(123.5f64), "}",
+        ], "")
+        assert sj == sj_want
+    }
+}
