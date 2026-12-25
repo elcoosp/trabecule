@@ -1,0 +1,237 @@
+/// `trabecule` product quantization: the vector is split into contiguous subvectors, each
+/// subspace is clustered with `pkg/kmeans` (Lloyd, k-means++, deterministic seed) into
+/// `2^nbits` centroids, and every row is stored as one `u8` code per subspace (16x smaller than
+/// `f32` for dim 32 / 8 subspaces). Asymmetric distance computation builds one table of squared
+/// L2 distances from the query to every centroid, then sums the codes' table entries.
+/// OPQ (a learned rotation before PQ) is not implemented here: it needs an orthogonal-transform
+/// optimiser that `pkg/kmeans` does not provide, so PQ operates on the subspaces as given.
+namespace trabecule
+
+/// Why a product-quantization call was refused.
+@derive(Eq, Show, Copy)
+pub enum PqError {
+    Shape { len: u64, dim: u64 }
+    BadSubspaces { dim: u64, subspaces: u64 }
+    BadNbits { nbits: u64 }
+    BadK { k: u64, rows: u64 }
+    KMeans
+}
+
+/// Product-quantized index: per-subspace codebooks (`subspaces * k * sub_dim` `f32`) and one
+/// `u8` code per subspace per row (`rows * subspaces`).
+pub struct Pq {
+    priv dim: u64
+    priv rows: u64
+    priv subspaces: u64
+    priv sub_dim: u64
+    priv k: u64
+    priv nbits: u64
+    priv codebooks: Vec<f32>
+    priv codes: Vec<u8>
+}
+
+@overflow(wrap)
+priv fn sub_seed(seed: u64, s: u64) -> u64 {
+    seed + s * 0x9e3779b97f4a7c15u64
+}
+
+/// Nearest centroid of `v` in `codebook` (`k * sub_dim`), ties to the lowest index.
+priv fn nearest_centroid(codebook: [f32], k: u64, sub_dim: u64, v: [f32]) -> u8 {
+    let best: u64 = 0u64
+    let best_d = l2_sq_simd(v, codebook[0..sub_dim])
+    for c in 1..k {
+        let d = l2_sq_simd(v, codebook[c * sub_dim..(c + 1u64) * sub_dim])
+        if d < best_d {
+            best_d = d
+            best = c
+        }
+    }
+    best.to_u8()
+}
+
+/// Fits product quantization with the default seed `0`.
+pub fn Pq.fit(data: [f32], rows: u64, dim: u64, subspaces: u64, nbits: u64) -> Pq needs { std.tasks.Tasks } fails { PqError } {
+    Pq.fit_seeded(data, rows, dim, subspaces, nbits, 0u64)?
+}
+
+/// Fits `subspaces` k-means codebooks of `2^nbits` centroids each, then encodes every row by its
+/// nearest centroid per subspace.
+pub fn Pq.fit_seeded(data: [f32], rows: u64, dim: u64, subspaces: u64, nbits: u64, seed: u64) -> Pq needs { std.tasks.Tasks } fails { PqError } {
+    if dim == 0u64 || rows == 0u64 || data.len() != rows * dim {
+        fail PqError.Shape { len: data.len(), dim: dim }
+    }
+    if subspaces == 0u64 || dim % subspaces != 0u64 {
+        fail PqError.BadSubspaces { dim: dim, subspaces: subspaces }
+    }
+    if nbits == 0u64 || nbits > 8u64 { fail PqError.BadNbits { nbits: nbits } }
+    let k = 1u64 << nbits
+    if k > rows { fail PqError.BadK { k: k, rows: rows } }
+    let sub_dim = dim / subspaces
+    let codebooks = Vec.with_capacity(subspaces * k * sub_dim)
+    for s in 0..subspaces {
+        let subdata = Vec.with_capacity(rows * sub_dim)
+        for r in 0..rows {
+            let base = r * dim + s * sub_dim
+            for j in 0..sub_dim { subdata.push(data[base + j]) }
+        }
+        let opts = kmeans.Options {
+            k: k,
+            seed: sub_seed(seed, s),
+            init: .PlusPlus,
+            algorithm: .Lloyd,
+            metric: .Euclidean,
+        }
+        let fitted = kmeans.fit_f32(subdata.view_of(), sub_dim, opts) catch { _ => fail PqError.KMeans }
+        for i in 0..fitted.centroids.len() { codebooks.push(fitted.centroids[i].to_f32()) }
+    }
+    let codes = Vec.with_capacity(rows * subspaces)
+    for r in 0..rows {
+        for s in 0..subspaces {
+            let cbase = s * k * sub_dim
+            let cb = codebooks.view_of()[cbase..cbase + k * sub_dim]
+            let vbase = r * dim + s * sub_dim
+            let vs = data[vbase..vbase + sub_dim]
+            codes.push(nearest_centroid(cb, k, sub_dim, vs))
+        }
+    }
+    Pq {
+        dim: dim,
+        rows: rows,
+        subspaces: subspaces,
+        sub_dim: sub_dim,
+        k: k,
+        nbits: nbits,
+        codebooks: codebooks,
+        codes: codes,
+    }
+}
+
+pub fn Pq.len(pq: Pq) -> u64 {
+    pq.rows
+}
+
+pub fn Pq.dim(pq: Pq) -> u64 {
+    pq.dim
+}
+
+pub fn Pq.subspaces(pq: Pq) -> u64 {
+    pq.subspaces
+}
+
+pub fn Pq.sub_dim(pq: Pq) -> u64 {
+    pq.sub_dim
+}
+
+pub fn Pq.k(pq: Pq) -> u64 {
+    pq.k
+}
+
+pub fn Pq.nbits(pq: Pq) -> u64 {
+    pq.nbits
+}
+
+/// Bytes each encoded vector occupies: one `u8` code per subspace (`subspaces`).
+pub fn Pq.bytes_per_vector(pq: Pq) -> u64 {
+    pq.subspaces
+}
+
+/// The stored code of `row` in subspace `sub`.
+pub fn Pq.code(pq: Pq, row: u64, sub: u64) -> u8 {
+    pq.codes[row * pq.subspaces + sub]
+}
+
+/// All codes, row-major `rows * subspaces`.
+pub fn Pq.codes(pq: Pq) -> [u8] {
+    pq.codes.view_of()
+}
+
+/// The `sub_dim`-wide centroid `centroid` of subspace `sub`.
+pub fn Pq.codebook(pq: Pq, sub: u64, centroid: u64) -> [f32] from { pq } {
+    let base = (sub * pq.k + centroid) * pq.sub_dim
+    pq.codebooks.view_of()[base..base + pq.sub_dim]
+}
+
+/// Quantizes `v` into `out` (cleared first): one `u8` per subspace, nearest centroid.
+pub fn Pq.encode_into(pq: Pq, v: [f32], mut out: Vec<u8>) {
+    out.clear()
+    for s in 0..pq.subspaces {
+        let cbase = s * pq.k * pq.sub_dim
+        let cb = pq.codebooks.view_of()[cbase..cbase + pq.k * pq.sub_dim]
+        let vs = v[s * pq.sub_dim..(s + 1u64) * pq.sub_dim]
+        out.push(nearest_centroid(cb, pq.k, pq.sub_dim, vs))
+    }
+}
+
+/// Builds the per-query ADC table (`subspaces * k` squared L2 distances, subspace-major) from
+/// `query` to every codebook centroid.
+pub fn Pq.build_table(pq: Pq, query: [f32], mut table: Vec<f32>) fails { PqError } {
+    if query.len() != pq.dim { fail PqError.Shape { len: query.len(), dim: pq.dim } }
+    table.clear()
+    for s in 0..pq.subspaces {
+        let qbase = s * pq.sub_dim
+        let qs = query[qbase..qbase + pq.sub_dim]
+        let cbase = s * pq.k * pq.sub_dim
+        for c in 0..pq.k {
+            let cs = pq.codebooks.view_of()[cbase + c * pq.sub_dim..cbase + (c + 1u64) * pq.sub_dim]
+            table.push(l2_sq_simd(qs, cs))
+        }
+    }
+}
+
+/// Asymmetric squared L2 distance between row `row` and a query, from its precomputed `table`.
+pub fn Pq.approx_l2(pq: Pq, row: u64, table: [f32]) -> f32 {
+    let base = row * pq.subspaces
+    let acc: f32 = 0.0
+    for s in 0..pq.subspaces {
+        acc += table[s * pq.k + pq.codes[base + s].to_u64()]
+    }
+    acc
+}
+
+/// Inserts `c` into the ascending top-`k` list `best`.
+priv fn insert_top(mut best: Vec<Candidate>, c: Candidate, k: u64) {
+    if k == 0u64 { return }
+    let n = best.len()
+    if n < k {
+        best.push(c)
+        let j = best.len() - 1u64
+        while j > 0u64 && best[j - 1u64].score > best[j].score {
+            let t = best[j - 1u64]
+            best[j - 1u64] = best[j]
+            best[j] = t
+            j -= 1u64
+        }
+    } else if c.score < best[n - 1u64].score {
+        best[n - 1u64] = c
+        let j = n - 1u64
+        while j > 0u64 && best[j - 1u64].score > best[j].score {
+            let t = best[j - 1u64]
+            best[j - 1u64] = best[j]
+            best[j] = t
+            j -= 1u64
+        }
+    }
+}
+
+/// Top-`k` rows by ADC score (approximate squared L2, ascending).
+pub fn Pq.search(pq: Pq, query: [f32], k: u64) -> Vec<Candidate> fails { PqError } {
+    let table = Vec.with_capacity(pq.subspaces * pq.k)
+    pq.build_table(query, mut table)?
+    let best = Vec.with_capacity(k)
+    for row in 0..pq.rows {
+        let score = pq.approx_l2(row, table.view_of())
+        insert_top(mut best, Candidate { row: row, score: score }, k)
+    }
+    best
+}
+
+/// ADC top-`candidates` followed by exact full-precision `rerank_l2` of those rows against
+/// `data`, returning the exact top-`k`.
+pub fn Pq.search_rerank(pq: Pq, data: [f32], query: [f32], k: u64, candidates: u64) -> Vec<Candidate> fails { PqError } {
+    if data.len() != pq.rows * pq.dim { fail PqError.Shape { len: data.len(), dim: pq.dim } }
+    let take = if candidates == 0u64 { k } else { candidates }
+    let approx = pq.search(query, take)?
+    let rows = Vec.with_capacity(approx.len())
+    for c in approx { rows.push(c.row) }
+    rerank_l2(data, pq.dim, query, rows.view_of(), k)
+}
