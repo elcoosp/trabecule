@@ -1,0 +1,151 @@
+/// Filtered ANN, RRF fusion and ColBERT MaxSim: recall, allow-list edges and hand-worked scores.
+namespace trabecule
+
+@overflow(wrap)
+priv fn flt_next(s: u64) -> u64 {
+    s * 6364136223846793005u64 + 1442695040888963407u64
+}
+
+@overflow(wrap)
+priv fn flt_gen_vec(seed: u64, dim: u64) -> Vec<f32> {
+    let v = Vec.with_capacity(dim)
+    let s = flt_next(seed)
+    for _ in 0..dim {
+        s = flt_next(s)
+        let x = (s >> 40u64).to_f32() / 16777216.0f32
+        v.push(x)
+    }
+    v
+}
+
+test "filtered recall stays above 0.8 on a random 25% allow-list at ef 64" {
+    let dim: u64 = 8u64
+    let n: u64 = 120u64
+    let idx = Hnsw.new(Config { dim: dim, metric: .L2, m: 8u64, ef_construction: 64u64, seed: 17u64 })?
+    for i in 0..n {
+        let v = flt_gen_vec(i + 1u64, dim)
+        idx.insert(i, v.view_of())?
+    }
+    let allow = Allow.none(n)
+    let s: u64 = 99u64
+    for i in 0..n {
+        s = flt_next(s)
+        if ((s >> 33u64) % 4u64) == 0u64 { Allow.set(mut allow, i) }
+    }
+    let allowed = Allow.count(allow)
+    assert allowed >= 20u64 && allowed <= 50u64
+    let total: f64 = 0.0f64
+    let queries: u64 = 20u64
+    for q in 0..queries {
+        let qv = flt_gen_vec(5000u64 + q, dim)
+        let got = Vec.with_capacity(5u64)
+        idx.search_filtered(qv.view_of(), 5u64, 64u64, allow, mut got)?
+        assert got.len() <= 5u64
+        for h in got { assert allow.has(h.id) }
+        for i in 1..got.len() { assert got[i - 1u64].score <= got[i].score }
+        let scan = idx.search_filtered_scan(qv.view_of(), 5u64, allow)?
+        assert scan.len() <= 5u64
+        for h in scan { assert allow.has(h.id) }
+        total += recall_at(got.view_of(), scan.view_of())
+    }
+    let mean = total / queries.to_f64()
+    assert mean >= 0.8f64
+}
+
+test "filter allow-list edges: none returns empty, all matches unfiltered search" {
+    let dim: u64 = 4u64
+    let n: u64 = 40u64
+    let idx = Hnsw.new(Config { dim: dim, metric: .L2, m: 4u64, ef_construction: 32u64, seed: 9u64 })?
+    for i in 0..n {
+        let v = flt_gen_vec(i + 300u64, dim)
+        idx.insert(i, v.view_of())?
+    }
+    let q = flt_gen_vec(7777u64, dim)
+    let none = Allow.none(n)
+    assert Allow.count(none) == 0u64
+    assert !Allow.has(none, 0u64)
+    assert !Allow.has(none, 999u64)
+    let got_none = Vec.with_capacity(5u64)
+    idx.search_filtered(q.view_of(), 5u64, 64u64, none, mut got_none)?
+    assert got_none.len() == 0u64
+    assert idx.search_filtered_scan(q.view_of(), 5u64, none)?.len() == 0u64
+    let all = Allow.all(n)
+    assert Allow.count(all) == n
+    for i in 0..n { assert Allow.has(all, i) }
+    let got_all = Vec.with_capacity(10u64)
+    idx.search_filtered(q.view_of(), 10u64, 64u64, all, mut got_all)?
+    let plain = idx.search(q.view_of(), 10u64, 64u64)?
+    assert got_all.len() == plain.len()
+    for i in 0..plain.len() { assert got_all[i].id == plain[i].id }
+    let scan_all = idx.search_filtered_scan(q.view_of(), 10u64, all)?
+    assert scan_all.len() == plain.len()
+    for i in 0..plain.len() { assert scan_all[i].id == plain[i].id }
+}
+
+test "filter allow from_tags selects only nodes carrying the required bits" {
+    let dim: u64 = 4u64
+    let n: u64 = 10u64
+    let idx = Hnsw.new(Config { dim: dim })?
+    for i in 0..n {
+        let v = flt_gen_vec(i + 1u64, dim)
+        idx.insert(i, v.view_of())?
+    }
+    let tags: [u64; 10] = [1, 3, 2, 3, 1, 0, 3, 2, 1, 3]
+    let a = Allow.from_tags(idx, tags, 1u64)
+    assert Allow.count(a) == 7u64
+    assert Allow.has(a, 0u64)
+    assert !Allow.has(a, 2u64)
+    assert Allow.has(a, 9u64)
+    let both = Allow.from_tags(idx, tags, 3u64)
+    assert Allow.count(both) == 4u64
+    assert Allow.has(both, 1u64)
+    assert !Allow.has(both, 0u64)
+}
+
+test "filter rrf_fuse ranks a hand-worked 2+2 list by reciprocal rank" {
+    let dense: [Hit; 2] = [Hit { id: 10u64, score: 0.1f32 }, Hit { id: 20u64, score: 0.2f32 }]
+    let sparse_ids: [u64; 2] = [20u64, 30u64]
+    let sparse: [f32; 2] = [0.9f32, 0.5f32]
+    let fused = rrf_fuse(dense, sparse_ids, sparse, 5u64, 60u64)
+    assert fused.len() == 3u64
+    assert fused[0].id == 20u64
+    assert fused[1].id == 10u64
+    assert fused[2].id == 30u64
+    let want20 = 1.0f32 / 62.0f32 + 1.0f32 / 61.0f32
+    let want10 = 1.0f32 / 61.0f32
+    let want30 = 1.0f32 / 62.0f32
+    assert fused[0].score > fused[1].score
+    assert fused[1].score > fused[2].score
+    assert (fused[0].score - want20).abs() < 1.0e-6f32
+    assert (fused[1].score - want10).abs() < 1.0e-6f32
+    assert (fused[2].score - want30).abs() < 1.0e-6f32
+    let top = rrf_fuse(dense, sparse_ids, sparse, 2u64, 60u64)
+    assert top.len() == 2u64
+    assert top[0].id == 20u64
+    assert top[1].id == 10u64
+}
+
+test "maxsim hand-computed 2x2 tokens sum to 1.5" {
+    let q: [f32; 4] = [1.0f32, 0.0f32, 0.0f32, 1.0f32]
+    let d: [f32; 4] = [1.0f32, 0.0f32, 0.5f32, 0.5f32]
+    let s = maxsim(q, 2u64, d, 2u64, 2u64)
+    assert (s - 1.5f32).abs() < 1.0e-4f32
+    assert maxsim(q, 0u64, d, 2u64, 2u64) == 0.0f32
+    assert maxsim(q, 2u64, d, 0u64, 2u64) == 0.0f32
+}
+
+test "maxsim rerank orders multi-vector docs and keeps top k" {
+    let q: [f32; 4] = [1.0f32, 0.0f32, 0.0f32, 1.0f32]
+    let docs: [f32; 6] = [1.0f32, 0.0f32, 0.0f32, 1.0f32, 0.2f32, 0.2f32]
+    let offsets: [u64; 3] = [0u64, 2u64, 3u64]
+    let ids: [u64; 2] = [10u64, 20u64]
+    let top = rerank_maxsim(q, 2u64, 2u64, docs, offsets, ids, 1u64)
+    assert top.len() == 1u64
+    assert top[0].id == 10u64
+    assert (top[0].score - 2.0f32).abs() < 1.0e-4f32
+    let both = rerank_maxsim(q, 2u64, 2u64, docs, offsets, ids, 5u64)
+    assert both.len() == 2u64
+    assert both[0].id == 10u64
+    assert both[1].id == 20u64
+    assert (both[1].score - 0.4f32).abs() < 1.0e-4f32
+}
