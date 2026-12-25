@@ -43,7 +43,7 @@ milestones:
   - id: W7
     status: partial
     gate: "obs + bench + CI done; SIFT1M + differential open"
-    evidence: "obs_tests 6 pass; bench/run.blood ledger lines; ci.yml added (not yet run upstream)"
+    evidence: "obs_tests 6 pass; bench/run.blood ledger lines; ci.yml queued on GitHub Actions (no runner picked up yet)"
     agent_days: 3
 ---
 
