@@ -1,0 +1,423 @@
+/// `trabecule` filtering, hybrid fusion and late interaction: a bitset allow-list over internal
+/// node indices with a predicate-aware HNSW beam search, Reciprocal Rank Fusion of a dense and a
+/// sparse ranked list, and ColBERT MaxSim over multi-vector token embeddings.
+namespace trabecule
+
+/// A bitset over internal node indices `0..n`: `1` lets the node through a filtered search.
+pub struct Allow {
+    priv bits: Vec<u8>
+}
+
+/// Allows every node index below `n`.
+pub fn Allow.all(n: u64) -> Allow {
+    let nb = (n + 7u64) / 8u64
+    let bits = Vec.filled(nb, 255u8)
+    if nb > 0u64 && n % 8u64 != 0u64 {
+        bits[nb - 1u64] = ((1u64 << (n % 8u64)) - 1u64).to_u8()
+    }
+    Allow { bits: bits }
+}
+
+/// Allows no node index; start here and [[Allow.set]] the survivors.
+pub fn Allow.none(n: u64) -> Allow {
+    let nb = (n + 7u64) / 8u64
+    Allow { bits: Vec.filled(nb, 0u8) }
+}
+
+/// Marks internal node index `i` allowed (out-of-range indices are ignored).
+pub fn Allow.set(mut a: Allow, i: u64) {
+    let byte = i / 8u64
+    if byte >= a.bits.len() { return }
+    a.bits[byte] = a.bits[byte] | (1u64 << (i % 8u64)).to_u8()
+}
+
+/// Whether internal node index `i` is allowed.
+pub fn Allow.has(a: Allow, i: u64) -> bool {
+    let byte = i / 8u64
+    if byte >= a.bits.len() { return false }
+    (a.bits[byte].to_u64() & (1u64 << (i % 8u64))) != 0u64
+}
+
+/// Number of allowed node indices.
+pub fn Allow.count(a: Allow) -> u64 {
+    let c: u64 = 0u64
+    for b in a.bits {
+        let v = b.to_u64()
+        let i: u64 = 0u64
+        while i < 8u64 {
+            c += v & 1u64
+            v = v >> 1u64
+            i += 1u64
+        }
+    }
+    c
+}
+
+/// Builds an allow-list from per-node tag bits: node `i` is allowed when all bits in `require`
+/// are present in `tags[i]`. Tags are indexed by internal node index; nodes past `tags.len()`
+/// stay disallowed.
+pub fn Allow.from_tags(h: Hnsw, tags: [u64], require: u64) -> Allow {
+    let n = h.len()
+    let a = Allow.none(n)
+    let m = if tags.len() < n { tags.len() } else { n }
+    let i: u64 = 0u64
+    while i < m {
+        if (tags[i] & require) == require { Allow.set(mut a, i) }
+        i += 1u64
+    }
+    a
+}
+
+priv fn flt_dist(h: Hnsw, q: [f32], node: u32) -> f32 {
+    let base = node.to_u64() * h.dim
+    let row = h.vectors.view_of()[base..base + h.dim]
+    distance_simd(h.metric, q, row)
+}
+
+priv fn flt_heap_push_min(mut ids: Vec<u32>, mut ds: Vec<f32>, id: u32, d: f32) {
+    ids.push(id)
+    ds.push(d)
+    let at = ids.len() - 1u64
+    while at > 0u64 {
+        let p = (at - 1u64) / 2u64
+        if ds[p] <= ds[at] { break }
+        let ti = ids[p]
+        ids[p] = ids[at]
+        ids[at] = ti
+        let td = ds[p]
+        ds[p] = ds[at]
+        ds[at] = td
+        at = p
+    }
+}
+
+priv fn flt_heap_push_max(mut ids: Vec<u32>, mut ds: Vec<f32>, id: u32, d: f32) {
+    ids.push(id)
+    ds.push(d)
+    let at = ids.len() - 1u64
+    while at > 0u64 {
+        let p = (at - 1u64) / 2u64
+        if ds[p] >= ds[at] { break }
+        let ti = ids[p]
+        ids[p] = ids[at]
+        ids[at] = ti
+        let td = ds[p]
+        ds[p] = ds[at]
+        ds[at] = td
+        at = p
+    }
+}
+
+priv fn flt_heap_pop_min(mut ids: Vec<u32>, mut ds: Vec<f32>) -> (u32, f32) {
+    let out_id = ids[0]
+    let out_d = ds[0]
+    let last = ids.len() - 1u64
+    ids[0] = ids[last]
+    ds[0] = ds[last]
+    ids.pop() ?? 0u32
+    ds.pop() ?? 0.0f32
+    let n = ids.len()
+    let at: u64 = 0u64
+    while n > 0u64 {
+        let l = 2u64 * at + 1u64
+        if l >= n { break }
+        let r = l + 1u64
+        let m = if r < n && ds[r] < ds[l] { r } else { l }
+        if ds[at] <= ds[m] { break }
+        let ti = ids[at]
+        ids[at] = ids[m]
+        ids[m] = ti
+        let td = ds[at]
+        ds[at] = ds[m]
+        ds[m] = td
+        at = m
+    }
+    (out_id, out_d)
+}
+
+priv fn flt_heap_replace_max(mut ids: Vec<u32>, mut ds: Vec<f32>, id: u32, d: f32) {
+    ids[0] = id
+    ds[0] = d
+    let n = ids.len()
+    let at: u64 = 0u64
+    while n > 0u64 {
+        let l = 2u64 * at + 1u64
+        if l >= n { break }
+        let r = l + 1u64
+        let m = if r < n && ds[r] > ds[l] { r } else { l }
+        if ds[at] >= ds[m] { break }
+        let ti = ids[at]
+        ids[at] = ids[m]
+        ids[m] = ti
+        let td = ds[at]
+        ds[at] = ds[m]
+        ds[m] = td
+        at = m
+    }
+}
+
+/// Filtered HNSW search: greedy descent down to layer 1, then a layer-0 beam of width `ef`
+/// (clamped to at least `k`). Every visited node is expanded regardless of the allow-list
+/// (predicate pushdown: the graph stays navigable through disallowed nodes), but only allowed,
+/// live nodes enter the result heap. Returns up to `k` allowed hits sorted ascending by score.
+pub fn Hnsw.search_filtered(h: Hnsw, query: [f32], k: u64, ef: u64, allow: Allow, mut out: Vec<Hit>) fails { HnswError } {
+    out.clear()
+    if query.len() != h.dim { fail HnswError.DimMismatch { expected: h.dim, actual: query.len() } }
+    if k == 0u64 { return }
+    if h.entry is .None { return }
+    let ep = h.entry ?? 0u32
+    let cur = ep
+    let layer = h.max_level
+    while layer > 0u64 {
+        let cur_d = flt_dist(h, query, cur)
+        loop (moved: bool = true) {
+            if !moved { break }
+            let best = cur
+            let best_d = cur_d
+            let s = h.head(cur, layer)
+            while s != NONE {
+                let nb = h.slot_to[s.to_u64()]
+                let d = flt_dist(h, query, nb)
+                if d < best_d {
+                    best_d = d
+                    best = nb
+                }
+                s = h.slot_next[s.to_u64()]
+            }
+            if best == cur { continue(false) }
+            cur = best
+            cur_d = best_d
+            continue(true)
+        }
+        layer -= 1u64
+    }
+    let ef_eff = if ef < k { k } else { ef }
+    let n = h.ids.len()
+    let visited = Vec.filled(n, 0u8)
+    visited[cur.to_u64()] = 1u8
+    let ch_id = Vec.with_capacity(ef_eff + 1u64)
+    let ch_d = Vec.with_capacity(ef_eff + 1u64)
+    let rh_id = Vec.with_capacity(ef_eff + 1u64)
+    let rh_d = Vec.with_capacity(ef_eff + 1u64)
+    let ep_d = flt_dist(h, query, cur)
+    flt_heap_push_min(mut ch_id, mut ch_d, cur, ep_d)
+    if allow.has(cur.to_u64()) && h.deleted[cur.to_u64()] == 0u8 {
+        flt_heap_push_max(mut rh_id, mut rh_d, cur, ep_d)
+    }
+    while ch_id.len() > 0u64 {
+        let popped = flt_heap_pop_min(mut ch_id, mut ch_d)
+        let c = popped.0
+        let dc = popped.1
+        if rh_id.len() >= ef_eff && dc > rh_d[0] { break }
+        let s = h.head0[c.to_u64()]
+        while s != NONE {
+            let nb = h.slot_to[s.to_u64()]
+            if visited[nb.to_u64()] == 0u8 {
+                visited[nb.to_u64()] = 1u8
+                let d = flt_dist(h, query, nb)
+                let keep = rh_id.len() < ef_eff || d < rh_d[0]
+                if keep {
+                    flt_heap_push_min(mut ch_id, mut ch_d, nb, d)
+                    if allow.has(nb.to_u64()) && h.deleted[nb.to_u64()] == 0u8 {
+                        if rh_id.len() < ef_eff {
+                            flt_heap_push_max(mut rh_id, mut rh_d, nb, d)
+                        } else {
+                            flt_heap_replace_max(mut rh_id, mut rh_d, nb, d)
+                        }
+                    }
+                }
+            }
+            s = h.slot_next[s.to_u64()]
+        }
+    }
+    let found = rh_id.len()
+    let ord = Vec.with_capacity(found)
+    for i in 0..found { ord.push(i.to_u32()) }
+    let a: u64 = 1u64
+    while a < found {
+        let key = ord[a]
+        let b = a
+        while b > 0u64 && rh_d[ord[b - 1u64].to_u64()] > rh_d[key.to_u64()] {
+            ord[b] = ord[b - 1u64]
+            b -= 1u64
+        }
+        ord[b] = key
+        a += 1u64
+    }
+    let i: u64 = 0u64
+    while i < found && i < k {
+        let node = rh_id[ord[i].to_u64()]
+        out.push(Hit { id: h.ids[node.to_u64()], score: rh_d[ord[i].to_u64()] })
+        i += 1u64
+    }
+}
+
+/// Exhaustive filtered search over the allow-list: the exact oracle for filtered recall.
+pub fn Hnsw.search_filtered_scan(h: Hnsw, query: [f32], k: u64, allow: Allow) -> Vec<Hit> fails { HnswError } {
+    let out = Vec.with_capacity(k)
+    if query.len() != h.dim { fail HnswError.DimMismatch { expected: h.dim, actual: query.len() } }
+    if k == 0u64 { return out }
+    let n = h.ids.len()
+    let nodes = Vec.with_capacity(n)
+    let ds = Vec.with_capacity(n)
+    for i in 0..n {
+        if allow.has(i) && h.deleted[i] == 0u8 {
+            nodes.push(i.to_u32())
+            ds.push(flt_dist(h, query, i.to_u32()))
+        }
+    }
+    let m = nodes.len()
+    let ord = Vec.with_capacity(m)
+    for i in 0..m { ord.push(i.to_u32()) }
+    let a: u64 = 1u64
+    while a < m {
+        let key = ord[a]
+        let b = a
+        while b > 0u64 && ds[ord[b - 1u64].to_u64()] > ds[key.to_u64()] {
+            ord[b] = ord[b - 1u64]
+            b -= 1u64
+        }
+        ord[b] = key
+        a += 1u64
+    }
+    let i: u64 = 0u64
+    while i < m && i < k {
+        let node = nodes[ord[i].to_u64()].to_u64()
+        out.push(Hit { id: h.ids[node], score: ds[ord[i].to_u64()] })
+        i += 1u64
+    }
+    out
+}
+
+priv fn flt_add_fused(mut ids: Vec<u64>, mut scores: Vec<f64>, id: u64, delta: f64) {
+    let i: u64 = 0u64
+    while i < ids.len() {
+        if ids[i] == id {
+            scores[i] += delta
+            return
+        }
+        i += 1u64
+    }
+    ids.push(id)
+    scores.push(delta)
+}
+
+/// Reciprocal Rank Fusion of a dense ranked list (`dense`, position 1-based) and a sparse list
+/// (`sparse_ids` ranked by `sparse_scores`, descending). Each list contributes
+/// `1 / (rrf_k + rank)`; a fused `Hit.score` is that sum, so **higher is better** here (unlike
+/// a plain distance hit), and hits come back sorted descending, truncated to `k`.
+pub fn rrf_fuse(dense: [Hit], sparse_ids: [u64], sparse_scores: [f32], k: u64, rrf_k: u64) -> Vec<Hit> {
+    let fids = Vec.with_capacity(dense.len() + sparse_ids.len())
+    let fsc = Vec.with_capacity(dense.len() + sparse_ids.len())
+    for i in 0..dense.len() {
+        flt_add_fused(mut fids, mut fsc, dense[i].id, 1.0f64 / (rrf_k + i + 1u64).to_f64())
+    }
+    let s_n = if sparse_ids.len() < sparse_scores.len() { sparse_ids.len() } else { sparse_scores.len() }
+    let s_ord = Vec.with_capacity(s_n)
+    for i in 0..s_n { s_ord.push(i.to_u32()) }
+    let a: u64 = 1u64
+    while a < s_n {
+        let key = s_ord[a].to_u64()
+        let b = a
+        while b > 0u64 && sparse_scores[s_ord[b - 1u64].to_u64()] < sparse_scores[key] {
+            s_ord[b] = s_ord[b - 1u64]
+            b -= 1u64
+        }
+        s_ord[b] = key.to_u32()
+        a += 1u64
+    }
+    for r in 0..s_n {
+        let id = sparse_ids[s_ord[r].to_u64()]
+        flt_add_fused(mut fids, mut fsc, id, 1.0f64 / (rrf_k + r + 1u64).to_f64())
+    }
+    let m = fids.len()
+    let ord = Vec.with_capacity(m)
+    for i in 0..m { ord.push(i.to_u32()) }
+    let a2: u64 = 1u64
+    while a2 < m {
+        let key = ord[a2]
+        let b = a2
+        while b > 0u64 && fsc[ord[b - 1u64].to_u64()] < fsc[key.to_u64()] {
+            ord[b] = ord[b - 1u64]
+            b -= 1u64
+        }
+        ord[b] = key
+        a2 += 1u64
+    }
+    let take = if k < m { k } else { m }
+    let out = Vec.with_capacity(take)
+    for i in 0..take {
+        let idx = ord[i].to_u64()
+        out.push(Hit { id: fids[idx], score: fsc[idx].to_f32() })
+    }
+    out
+}
+
+/// ColBERT late interaction: sum over the `qn` query tokens of the best dot product against
+/// any of the `dn` doc tokens (`dim` floats per token, on `dot_simd`).
+pub fn maxsim(query_tokens: [f32], qn: u64, doc_tokens: [f32], dn: u64, dim: u64) -> f32 {
+    if qn == 0u64 || dn == 0u64 || dim == 0u64 { return 0.0 }
+    let total: f32 = 0.0f32
+    let qi: u64 = 0u64
+    while qi < qn {
+        let qb = qi * dim
+        if qb + dim > query_tokens.len() { break }
+        let qrow = query_tokens[qb..qb + dim]
+        let best: f32 = -3.4e38f32
+        let di: u64 = 0u64
+        while di < dn {
+            let db = di * dim
+            if db + dim > doc_tokens.len() { break }
+            let s = dot_simd(qrow, doc_tokens[db..db + dim])
+            if s > best { best = s }
+            di += 1u64
+        }
+        total += best
+        qi += 1u64
+    }
+    total
+}
+
+/// Reranks multi-vector docs by MaxSim. `doc_offsets` holds `docs_count + 1` token offsets into
+/// `docs` (token units, so doc `j` is `docs[off[j]*dim .. off[j+1]*dim]`); `doc_ids` names them.
+/// Returns up to `k` hits sorted descending by MaxSim (higher is better).
+pub fn rerank_maxsim(query_tokens: [f32], qn: u64, dim: u64, docs: [f32], doc_offsets: [u64], doc_ids: [u64], k: u64) -> Vec<Hit> {
+    let out = Vec.with_capacity(k)
+    if k == 0u64 || qn == 0u64 || dim == 0u64 || doc_offsets.len() < 2u64 { return out }
+    let nd = doc_offsets.len() - 1u64
+    let m = if doc_ids.len() < nd { doc_ids.len() } else { nd }
+    let ids = Vec.with_capacity(m)
+    let sc = Vec.with_capacity(m)
+    for j in 0..m {
+        let t0 = doc_offsets[j]
+        let t1 = doc_offsets[j + 1u64]
+        let dn = if t1 > t0 { t1 - t0 } else { 0u64 }
+        let base = t0 * dim
+        let dn_eff = if base < docs.len() && dn > 0u64 {
+            let avail = (docs.len() - base) / dim
+            if dn < avail { dn } else { avail }
+        } else { 0u64 }
+        let dtok = if dn_eff == 0u64 { query_tokens[0..0] } else { docs[base..base + dn_eff * dim] }
+        ids.push(doc_ids[j])
+        sc.push(maxsim(query_tokens, qn, dtok, dn_eff, dim))
+    }
+    let ord = Vec.with_capacity(m)
+    for i in 0..m { ord.push(i.to_u32()) }
+    let a: u64 = 1u64
+    while a < m {
+        let key = ord[a]
+        let b = a
+        while b > 0u64 && sc[ord[b - 1u64].to_u64()] < sc[key.to_u64()] {
+            ord[b] = ord[b - 1u64]
+            b -= 1u64
+        }
+        ord[b] = key
+        a += 1u64
+    }
+    let take = if k < m { k } else { m }
+    for i in 0..take {
+        let idx = ord[i].to_u64()
+        out.push(Hit { id: ids[idx], score: sc[idx] })
+    }
+    out
+}
