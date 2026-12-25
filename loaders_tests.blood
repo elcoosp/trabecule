@@ -1,0 +1,148 @@
+/// Loader tests: in-memory GGUF tensor fixtures, Arrow IPC column fixtures, refusal paths and
+/// the memory-mapped snapshot reader.
+namespace trabecule
+
+priv fn loader_push_str(mut w: std.bytes.Writer, s: str) {
+    w.push_u64_le(s.len())
+    w.push_bytes(s)
+}
+
+/// Minimal v3 GGUF with a single 2x2 tensor `"emb"` of `dtype` at offset 0.
+priv fn gguf_fixture(dtype: u32) -> Vec<u8> {
+    let w = std.bytes.Writer.new()
+    w.push_u32_le(gguf.MAGIC_LE)
+    w.push_u32_le(3u32)
+    w.push_u64_le(1u64)
+    w.push_u64_le(0u64)
+    loader_push_str(mut w, "emb")
+    w.push_u32_le(2u32)
+    w.push_u64_le(2u64)
+    w.push_u64_le(2u64)
+    w.push_u32_le(dtype)
+    w.push_u64_le(0u64)
+    for _ in 0..29u64 { w.push_u8(0u8) }
+    if dtype == 0u32 {
+        w.push_u32_le(std.f32.to_bits(1.0))
+        w.push_u32_le(std.f32.to_bits(2.0))
+        w.push_u32_le(std.f32.to_bits(3.0))
+        w.push_u32_le(std.f32.to_bits(4.0))
+    } else {
+        for _ in 0..4u64 { w.push_u16_le(0u16) }
+    }
+    w.into_vec()
+}
+
+test "loader gguf_matrix reads a named f32 tensor as a row-major matrix" {
+    let bytes = gguf_fixture(0u32)
+    let m = gguf_matrix(bytes.view_of(), "emb")?
+    assert m.rows == 2u64
+    assert m.dim == 2u64
+    assert m.data.len() == 4u64
+    assert m.data[0] == 1.0f32
+    assert m.data[1] == 2.0f32
+    assert m.data[2] == 3.0f32
+    assert m.data[3] == 4.0f32
+}
+
+test "loader gguf_matrix refuses missing tensor, non-f32 dtype and malformed bytes" {
+    let bytes = gguf_fixture(0u32)
+    assert (try gguf_matrix(bytes.view_of(), "missing")) is .Err(.TensorNotFound)
+    let f16_bytes = gguf_fixture(1u32)
+    assert (try gguf_matrix(f16_bytes.view_of(), "emb")) is .Err(.UnsupportedDtype)
+    let junk: [u8; 5] = [1u8, 2u8, 3u8, 4u8, 5u8]
+    assert (try gguf_matrix(junk, "emb")) is .Err(.BadGguf)
+    let truncated: [u8] = bytes.view_of()[0..24u64]
+    assert (try gguf_matrix(truncated, "emb")) is .Err(.BadGguf)
+}
+
+priv fn arrow_fixed_fixture() -> std.bytes.Bytes fails { arrow.Error } {
+    let fb = arrow.Float32Builder.with_capacity(6u64)
+    fb.append(1.0)
+    fb.append(2.0)
+    fb.append(3.0)
+    fb.append(4.0)
+    fb.append(5.0)
+    fb.append(6.0)
+    let item = arrow.Field.new("item", .Float32, false)
+    let fsl = arrow.Array.FixedSizeList(
+        arrow.FixedSizeListArray.from_parts(item.clone(), 2, fb.finish(), arrow.NullBuffer.none(3u64), 0u64, 3u64)?
+    )
+    let dt: arrow.DataType = .FixedSizeList { item: Box.new(arrow.Field.new("item", .Float32, false)), list_size: 2 }
+    let schema = arrow.Schema.new([arrow.Field.new("vec", move dt, false)])
+    let batch = arrow.RecordBatch.new(schema.clone(), [move fsl])?
+    arrow.write_file(schema, [move batch])?
+}
+
+test "loader arrow_vectors reads a fixed-size-list f32 column from Arrow IPC file" {
+    let bytes = arrow_fixed_fixture()?
+    let m = arrow_vectors(bytes.view_of(), "vec")?
+    assert m.rows == 3u64
+    assert m.dim == 2u64
+    assert m.data.len() == 6u64
+    assert m.data[0] == 1.0f32
+    assert m.data[1] == 2.0f32
+    assert m.data[4] == 5.0f32
+    assert m.data[5] == 6.0f32
+}
+
+test "loader arrow_vectors reads a list f32 column from an Arrow IPC stream" {
+    let fb = arrow.Float32Builder.with_capacity(6u64)
+    for v in [1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0] { fb.append(v) }
+    let item = arrow.Field.new("item", .Float32, false)
+    let ob = std.bytes.Bytes.new()
+    ob.push_u32_le(0u32)
+    ob.push_u32_le(2u32)
+    ob.push_u32_le(4u32)
+    ob.push_u32_le(6u32)
+    let la = arrow.Array.List(
+        arrow.ListArray.from_parts(item.clone(), false, arrow.Buffer.from_bytes(move ob), fb.finish(), arrow.NullBuffer.none(3u64), 0u64, 3u64)?
+    )
+    let dt: arrow.DataType = .List { item: Box.new(arrow.Field.new("item", .Float32, false)) }
+    let schema = arrow.Schema.new([arrow.Field.new("vec", move dt, false)])
+    let batch = arrow.RecordBatch.new(schema.clone(), [move la])?
+    let bytes = arrow.write_stream(schema, [move batch])?
+    let m = arrow_vectors(bytes.view_of(), "vec")?
+    assert m.rows == 3u64
+    assert m.dim == 2u64
+    assert m.data[2] == 3.0f32
+    assert m.data[5] == 6.0f32
+}
+
+test "loader arrow_vectors refuses missing column, bad dtype, wrong layout and malformed bytes" {
+    let bytes = arrow_fixed_fixture()?
+    assert (try arrow_vectors(bytes.view_of(), "nope")) is .Err(.ColumnNotFound)
+    let junk: [u8; 4] = [9u8, 8u8, 7u8, 6u8]
+    assert (try arrow_vectors(junk, "vec")) is .Err(.BadArrow)
+    let prim = arrow.Array.from_i32s([1, 2, 3])
+    let ps = arrow.Schema.new([arrow.Field.new("vec", .Int32, false)])
+    let pb = arrow.RecordBatch.new(ps.clone(), [move prim])?
+    let pbytes = arrow.write_file(ps, [move pb])?
+    assert (try arrow_vectors(pbytes.view_of(), "vec")) is .Err(.UnsupportedLayout)
+    let fs_item = arrow.Field.new("item", .Float64, false)
+    let fsl64 = arrow.Array.FixedSizeList(
+        arrow.FixedSizeListArray.from_parts(fs_item.clone(), 1, arrow.Array.from_f64s([1.0, 2.0]), arrow.NullBuffer.none(2u64), 0u64, 2u64)?
+    )
+    let dt64: arrow.DataType = .FixedSizeList { item: Box.new(arrow.Field.new("item", .Float64, false)), list_size: 1 }
+    let s64 = arrow.Schema.new([arrow.Field.new("vec", move dt64, false)])
+    let b64 = arrow.RecordBatch.new(s64.clone(), [move fsl64])?
+    let w64 = arrow.write_file(s64, [move b64])?
+    assert (try arrow_vectors(w64.view_of(), "vec")) is .Err(.UnsupportedDtype)
+}
+
+test "loader mmap path reads a store snapshot through ReadMap" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.r#test.TempDir.with_prefix("trabecule-loader")?
+        defer { let _ = try std.r#test.TempDir.close(move dir) }
+        let path = std.path.join(std.r#test.TempDir.path(dir), "snap.trab")
+        let idx = Hnsw.new(Config { dim: 4u64, m: 4u64, ef_construction: 16u64, seed: 5u64 })?
+        idx.insert(11u64, [1.0, 2.0, 3.0, 4.0])?
+        let blob = idx.to_bytes()
+        idx.save(path)?
+        let back = load_mapped(path)?
+        assert back.len() == 1u64
+        assert back.id_at(0u64) == 11u64
+        let m = map_bytes(path)?
+        assert std.ReadMap.len(m) == blob.len()
+        std.ReadMap.close(move m)?
+    }
+}

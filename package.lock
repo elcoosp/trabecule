@@ -1,6 +1,16 @@
 Lock {
   deps: [
     LockedDep {
+      name: "arrow"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.23"
+      commit: "f3fc22cb0beab5bef698feaf274a7d472deb61af"
+      hash: "blake3:c609cb361da9d8f5275e809b72a2eb87332800efb323f0d66ea4bc0214c00790"
+      path: "pkg/arrow"
+      deps: ["lz4"]
+    }
+    LockedDep {
       name: "blas"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
@@ -8,6 +18,15 @@ Lock {
       commit: "f3fc22cb0beab5bef698feaf274a7d472deb61af"
       hash: "blake3:ec188c2488bb4a10a17a38b45a2e52e5409882694062d1c026adc09bff69155c"
       path: "pkg/blas"
+    }
+    LockedDep {
+      name: "gguf"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.23"
+      commit: "f3fc22cb0beab5bef698feaf274a7d472deb61af"
+      hash: "blake3:baea905aebcc0260692b7b0fca184ca07e7a09d6f04e16379a5e0fc1b4531727"
+      path: "pkg/gguf"
     }
     LockedDep {
       name: "kmeans"
@@ -18,6 +37,14 @@ Lock {
       hash: "blake3:38fc4697751156985d64fdc542ec6007b513954231f5a1daf4957b60b3a369dd"
       path: "pkg/kmeans"
       caps: [.Scheduler]
+    }
+    LockedDep {
+      name: "lz4"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      commit: "f3fc22cb0beab5bef698feaf274a7d472deb61af"
+      hash: "blake3:2a461986af7f32cfbe7ce98c6821a2320ef234c90f2b7cb86fa59d95cda9f798"
+      path: "pkg/lz4"
     }
     LockedDep {
       name: "verify"
