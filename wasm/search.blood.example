@@ -1,0 +1,10 @@
+/// Minimal HNSW search entry used to probe WebAssembly codegen for `trabecule`.
+namespace trabecule
+
+pub fn main() -> u8 {
+    let idx = Hnsw.new(Config { dim: 4u64, m: 4u64, ef_construction: 16u64, seed: 1u64 }) catch { _ => return 1u8 }
+    idx.insert(1u64, [1.0, 2.0, 3.0, 4.0]) catch { _ => return 1u8 }
+    idx.insert(2u64, [4.0, 3.0, 2.0, 1.0]) catch { _ => return 1u8 }
+    let hits = idx.search([1.0, 2.0, 3.0, 4.0], 1u64, 16u64) catch { _ => return 1u8 }
+    if hits.len() == 1u64 && hits[0].id == 1u64 { 0u8 } else { 1u8 }
+}
