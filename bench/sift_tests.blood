@@ -1,0 +1,94 @@
+/// Measured SIFT recall@10 ledger: loads the TEXMEX `siftsmall` `.fvecs` / `.ivecs` files from
+/// disk, builds an HNSW index over the base vectors and prints one JSON line per `ef`.
+///
+/// Skipped unless `TRABECULE_SIFT_DIR` points at an extracted `siftsmall` directory:
+/// `TRABECULE_SIFT_DIR=/tmp/siftsmall-dl/siftsmall blood test bench/sift_tests.blood -k sift --show-output`
+/// `TRABECULE_SIFT_N=2000` measures only the first `N` base vectors (ids stay row indices).
+namespace trabecule
+
+priv fn env_u64(name: str, fallback: u64) -> u64 needs { std.sys.Env } {
+    if std.sys.Env.var(name) is .Some(raw) {
+        std.num.parse_u64(raw) ?? fallback
+    } else {
+        fallback
+    }
+}
+
+priv fn sift_run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { HnswError, DatasetError, std.sys.IoError } {
+    let dir = std.sys.Env.var("TRABECULE_SIFT_DIR") ?? "/tmp/siftsmall-dl/siftsmall"
+    let base_bytes = std.sys.Fs.read(std.path.join(dir, "siftsmall_base.fvecs"))?
+    let query_bytes = std.sys.Fs.read(std.path.join(dir, "siftsmall_query.fvecs"))?
+    let gt_bytes = std.sys.Fs.read(std.path.join(dir, "siftsmall_groundtruth.ivecs"))?
+    let base = read_fvecs(base_bytes.view_of())?
+    let queries = read_fvecs(query_bytes.view_of())?
+    let gt = read_ivecs_table(gt_bytes.view_of())?
+    let k: u64 = 10u64
+    let dim = base.dim
+    if dim == 0u64 || dim != queries.dim { fail DatasetError.Shape }
+    if gt.rows != queries.n || gt.width < k { fail DatasetError.Shape }
+    let want_n = env_u64("TRABECULE_SIFT_N", base.n)
+    let n = if base.n < want_n { base.n } else { want_n }
+    let m = env_u64("TRABECULE_SIFT_M", 16u64)
+    let ef_construction = env_u64("TRABECULE_SIFT_EF_CONSTRUCTION", 200u64)
+    let idx = Hnsw.new(Config {
+        dim: dim,
+        metric: .L2,
+        m: m,
+        ef_construction: ef_construction,
+        seed: 42u64,
+    })?
+    let vectors = base.data.view_of()
+    let tbuild = std.time.Timer.start()
+    for i in 0..n {
+        idx.insert(i, vectors[i * dim .. (i + 1u64) * dim])?
+    }
+    let build_ms = tbuild.elapsed_ns() / 1000000u64
+    let inv = idx.validate()
+    let build_line = BuildRow {
+        n: n,
+        dim: dim,
+        m: m,
+        ef_construction: ef_construction,
+        build_ms: build_ms,
+        unreachable: inv.unreachable,
+    }.json()
+    std.sys.Stdio.write_out("$build_line\n")?
+    let qdata = queries.data.view_of()
+    let efs: [u64; 4] = [16u64, 32u64, 64u64, 128u64]
+    let all_met = true
+    for e in efs {
+        let _warm = idx.search(qdata[0..dim], k, e)?
+        let total: f64 = 0.0f64
+        let total_ns: u64 = 0u64
+        for q in 0..queries.n {
+            let qv = qdata[q * dim .. (q + 1u64) * dim]
+            let t = std.time.Timer.start()
+            let got = idx.search(qv, k, e)?
+            total_ns += t.elapsed_ns()
+            let truth = Vec.with_capacity(k)
+            for j in 0..k {
+                truth.push(Hit { id: gt.data[q * gt.width + j].to_u64(), score: 0.0f32 })
+            }
+            total += recall_at(got.view_of(), truth.view_of())
+        }
+        let recall = total / queries.n.to_f64()
+        let qps = if total_ns == 0u64 { 0.0f64 } else { queries.n.to_f64() * 1000000000.0f64 / total_ns.to_f64() }
+        let line = SearchRow { n: n, dim: dim, k: k, ef: e, recall_at_k: recall, qps: qps }.json()
+        std.sys.Stdio.write_out("$line\n")?
+        if recall < 0.99f64 { all_met = false }
+    }
+    let met = if all_met { "true" } else { "false" }
+    std.sys.Stdio.write_out("{\"kind\":\"verdict\",\"gate\":0.99,\"met\":$met}\n")?
+    0u8
+}
+
+test "bench sift recall10" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.Clock.Live } {
+        if std.sys.Env.var("TRABECULE_SIFT_DIR") is .None {
+            dbg("sift benchmark skipped: set TRABECULE_SIFT_DIR to an extracted siftsmall directory")
+            return
+        }
+        let code = sift_run()?
+        assert code == 0u8
+    }
+}

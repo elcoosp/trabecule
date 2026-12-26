@@ -1,0 +1,92 @@
+/// Standard `.fvecs` / `.ivecs` readers (IRISA TEXMEX SIFT layout): every record is a little-endian
+/// `i32` dimension followed by that many little-endian `f32` values (`.fvecs`) or `i32` ids
+/// (`.ivecs`). Shape and truncation are validated before a row is returned.
+namespace trabecule
+
+/// Why a dataset file was refused.
+@derive(Eq, Show, Copy)
+pub enum DatasetError {
+    Empty
+    Truncated
+    Shape
+}
+
+/// A dense row-major `n x dim` matrix of `f32` vectors, e.g. a `.fvecs` file.
+pub struct Dataset {
+    pub n: u64
+    pub dim: u64
+    pub data: Vec<f32>
+}
+
+/// A dense row-major `rows x width` table of non-negative ids, e.g. a `.ivecs` ground-truth file.
+pub struct IdTable {
+    pub rows: u64
+    pub width: u64
+    pub data: Vec<u32>
+}
+
+priv fn record_count(bytes: [u8], dim: u64) -> u64 fails { DatasetError } {
+    let stride = 4u64 + dim * 4u64
+    let n = bytes.len() / stride
+    if n == 0u64 || bytes.len() % stride != 0u64 { fail DatasetError.Truncated }
+    n
+}
+
+priv fn first_dim(bytes: [u8]) -> u64 fails { DatasetError } {
+    if bytes.len() == 0u64 { fail DatasetError.Empty }
+    if bytes.len() < 4u64 { fail DatasetError.Truncated }
+    let bits = std.bytes.load_u32_le(bytes, 0u64)
+    if bits == 0u32 || bits > 2147483647u32 { fail DatasetError.Shape }
+    bits.to_u64()
+}
+
+/// Reads a `.fvecs` byte buffer as a row-major [[Dataset]] of `f32` vectors.
+///
+/// Refuses empty input (`Empty`), a partial record or a record whose header disagrees with the
+/// first record's dimension (`Truncated` / `Shape`).
+pub fn read_fvecs(bytes: [u8]) -> Dataset fails { DatasetError } {
+    let dim = first_dim(bytes)?
+    let n = record_count(bytes, dim)?
+    let stride = 4u64 + dim * 4u64
+    let out = Vec.with_capacity(n * dim)
+    for i in 0..n {
+        let base = i * stride
+        if std.bytes.load_u32_le(bytes, base) != dim.to_u32() { fail DatasetError.Shape }
+        for j in 0..dim {
+            out.push(std.f32.from_bits(std.bytes.load_u32_le(bytes, base + 4u64 + j * 4u64)))
+        }
+    }
+    Dataset { n: n, dim: dim, data: out }
+}
+
+/// Reads a `.ivecs` byte buffer as an [[IdTable]] with a uniform record width.
+///
+/// Every id must be a non-negative `i32`; a negative id or a record with a different width fails
+/// with `Shape`.
+pub fn read_ivecs_table(bytes: [u8]) -> IdTable fails { DatasetError } {
+    let width = first_dim(bytes)?
+    let rows = record_count(bytes, width)?
+    let stride = 4u64 + width * 4u64
+    let out = Vec.with_capacity(rows * width)
+    for i in 0..rows {
+        let base = i * stride
+        if std.bytes.load_u32_le(bytes, base) != width.to_u32() { fail DatasetError.Shape }
+        for j in 0..width {
+            let bits = std.bytes.load_u32_le(bytes, base + 4u64 + j * 4u64)
+            if bits > 2147483647u32 { fail DatasetError.Shape }
+            out.push(bits)
+        }
+    }
+    IdTable { rows: rows, width: width, data: out }
+}
+
+/// Reads a `.ivecs` byte buffer as a flat row-major `Vec<u32>` of ids (all records must share
+/// one width).
+pub fn read_ivecs(bytes: [u8]) -> Vec<u32> fails { DatasetError } {
+    let table = read_ivecs_table(bytes)?
+    let out = Vec.with_capacity(table.data.len())
+    for v in table.data.view_of() {
+        out.push(v)
+    }
+    out
+}
