@@ -29,19 +29,27 @@ Every claim names its evidence. Anything without a measured evidence line is lis
 | wasm32-unknown-unknown build of the same probe succeeds | `wasm/README.md` | wasm32-unknown-unknown |
 | obs ledger rows format as JSON lines; percentile / recall_mean / SLO behave on known inputs | `obs_tests.blood` (6 tests) | native |
 | `bench/run.blood` runs a seeded corpus through HNSW and prints/writes ledger lines | `bench/run.blood` run output (W7 report) | native |
+| Real siftsmall (10k x 128, sha256 recorded) recall@10 = 1.000 at ef >= 32, 0.987 at ef 16; build 500.9 s, unreachable 0 | `bench/sift.md`, `bench/sift_tests.blood` (a real dataset, gt verified against brute force) | native, `blas.Ref` |
+| Differential at recall@10 ~0.99 (2000 x 32, nq 100): trabecule 0.991 @ 2,244 QPS, hnswlib 0.994 @ 48,034 QPS, usearch 0.994 @ 46,860 QPS; build 9,749 ms vs 63.9 / 61.7 ms | `bench/differential.md` (versions + commands + full ef sweeps) | native, macOS arm64 |
+| IVFPQ (residual PQ on inverted lists) recall track: 9/9 pq tests incl. nprobe monotonicity, rerank recovery and determinism | `pq_tests.blood` | native, `PoolTasks` |
+| Insert-path allocations dropped 60.7x (54.3k -> 895) and heap 9.1x (8.3 MiB -> 915 KiB) with a byte-identical graph (`content_hash` unchanged) | `bench/perf.md`, `blood profile trabecule.main --alloc` | native |
+| Browser demo: 59,553-byte wasm32-wasip1 binary embedded in one HTML page; Node glue and headless Chrome both run the HNSW search and render the hits | `web/README.md`, `web/verify.mjs` output, Playwright chrome-headless-shell DOM dump | wasm32-wasip1 |
+| fvecs / ivecs loaders validate headers and refuse truncated or ragged records | `datasets_tests.blood` (3 tests) | native |
 | Tombstoned ids never reappear and the graph stays navigable | `hnsw_tests.blood` | native |
 | The README five-line DX compiles and runs | `hnsw_tests.blood` `dx:` test | native |
 
 ## Open (not measured, not claimed)
 
-- recall@10 >= 0.99 on SIFT1M / GloVe (dataset not present; needs a loader and the W7 ledger).
-- QPS parity with hnswlib / USearch at equal recall (no differential benchmark yet).
-- OPQ (no orthogonal-transform optimizer in `pkg/kmeans`) and IVF-PQ.
-- Parallel HNSW build scaling.
-- Cross-host (Linux x86_64) golden byte-identity and the CI workflow's first observed run.
+- recall@10 on SIFT1M itself (siftsmall 10k is measured; a 1M run is ~50 ms/insert ≈ 14 h here).
+- QPS parity with hnswlib / USearch at equal recall: measured gap ~21x at 0.99 (scalar
+  `blas.Ref` distance vs C++ SIMD); a SIMD/CBLAS distance path is the next lever.
+- OPQ (no orthogonal-transform optimizer in `pkg/kmeans`); IVF-PQ rerank on full precision is
+  exposed but not benchmarked at scale here.
+- Parallel HNSW build (deferred: insert mutates shared graph state; reason in `bench/perf.md`).
+- Cross-host (Linux x86_64) golden byte-identity and the CI workflow's first completed run
+  (runs stayed queued on GitHub Actions; the `pkg fetch` fix is pushed but unobserved).
 - `pkg/verify` proof on a full-size HNSW graph (the model covers the 3-node link rule; the
   full graph is gated by runtime `validate()` plus recall measurements).
-- Browser-side wasm execution (the probe was run under Node WASI, not in a browser page).
 
 ## Measured environment
 

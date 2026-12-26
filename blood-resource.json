@@ -5,7 +5,7 @@
   "language": "blood",
   "toolchain": "0.0.23",
   "license": "MIT OR Apache-2.0",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "tags": [
     "ann",
     "vector-search",
@@ -22,13 +22,14 @@
     "trabecule"
   ],
   "highlights": [
-    "HNSW (hnswlib algorithm) on flat SoA vectors and a reusable slot arena",
+    "HNSW (hnswlib algorithm) on flat SoA vectors and a reusable slot arena; alloc-free insert path",
     "L2 / inner-product / cosine distance on blas.Blas (blas.Ref) plus std.simd f32x8 kernels",
     "graph degree invariant proved exhaustively with pkg/verify, mutation gate caught by verify.breaks",
-    "IVF built on pkg/kmeans, SQ8 and product quantization (PQ) with exact rerank, deterministic content-addressed snapshots",
+    "IVF on pkg/kmeans, SQ8 and IVFPQ (residual product quantization) with exact rerank",
     "filtered ANN traversal with allow-list predicates, RRF hybrid fusion, ColBERT MaxSim rerank",
-    "gguf tensor and arrow column ingest, mmap snapshots, and a wasm32-wasip1 search probe",
-    "warm search_into proven zero heap allocation with @budget(max_heap_allocs: 0)",
-    "zero unsafe, zero FFI, no garbage collector"
+    "gguf tensor and arrow column ingest, mmap snapshots, fvecs/ivecs dataset loaders",
+    "on-device browser wasm demo (wasm32-wasip1, embedded in one HTML page)",
+    "measured on real siftsmall: recall@10 1.000 at ef 32; differential vs hnswlib and USearch published",
+    "warm search_into proven zero heap allocation with @budget(max_heap_allocs: 0); zero unsafe, zero FFI, no GC"
   ]
 }

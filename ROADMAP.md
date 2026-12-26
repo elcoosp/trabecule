@@ -31,10 +31,10 @@ milestones:
     evidence: "ivf_tests.blood 3/3 pass"
     agent_days: 3
   - id: W4
-    title: trabecule.quant (SQ8 + PQ on pkg/kmeans + rerank)
+    title: trabecule.quant (SQ8 + PQ + IVFPQ on pkg/kmeans + rerank)
     status: done
-    gate: "SQ8 1 byte/dim; PQ 8 B/vector at dim 32; rerank recall@10 >= 0.9"
-    evidence: "quant_tests 2 pass; pq_tests 4 pass (ADC recall@10 0.86, rerank top-50 1.00 on 400x32); OPQ documented as absent from pkg/kmeans"
+    gate: "SQ8 1 byte/dim; PQ 8 B/vector at dim 32; rerank recall@10 >= 0.9; IVFPQ recall matches brute force"
+    evidence: "quant_tests 2 pass; pq_tests 9 pass (ADC 0.86, rerank 1.00, IVFPQ residual codes + nprobe monotonicity); OPQ documented as absent from pkg/kmeans"
     agent_days: 4
   - id: W5
     title: trabecule.filter (allow-list pushdown traversal, RRF hybrid fusion, ColBERT MaxSim)
@@ -70,10 +70,10 @@ not met yet), **todo** (not started). Nothing is marked done without evidence in
 | G1 | recall@10 >= 0.95 (small space); graph invariants valid; `verify.Proved` | met (recall 1.0 at ef=64, 800x16) |
 | G2 | distance on `blas.Blas`; SIMD parity; `@budget(max_heap_allocs: 0)` search | met (warm `search_into`) |
 | G3 | IVF full-probe exact; seed-deterministic | met |
-| G4 | memory/vector /4 at recall >= 0.98; PQ | met (SQ8 4x; PQ 8 B/vector dim 32, rerank 1.00; OPQ open) |
+| G4 | memory/vector /4 at recall >= 0.98; PQ; IVFPQ | met (SQ8 4x; PQ 8 B/vector; IVFPQ 9/9 pq tests; OPQ open) |
 | G5 | filtered recall, ColBERT MaxSim | met (filtered recall@5 1.0, MaxSim hand-checked) |
-| G6 | snapshot byte-identity; wasm search <= size budget | met (30 KB wasip1 binary runs under Node WASI) |
-| G7 | recall@10 >= 0.99 SIFT1M; QPS >= target; differential vs hnswlib/USearch | partial (obs/bench/CI done; SIFT1M + differential open) |
+| G6 | snapshot byte-identity; wasm search <= size budget | met (30 KB probe; 59.5 KB browser demo; headless Chrome renders hits) |
+| G7 | recall@10 >= 0.99 SIFT; differential vs hnswlib/USearch; QPS>=target | partial: siftsmall 1.000 at ef 32; differential published (0.991 @ 2.2k vs 48k QPS); SIFT1M + QPS parity open |
 
 ## W0 — Skeleton and ratchet (2 agent-days) — done
 

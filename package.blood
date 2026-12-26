@@ -3,7 +3,7 @@
 /// `pkg/verify`, vectors and links live in flat SoA buffers (no GC, zero `unsafe`).
 Package {
     name: "trabecule"
-    version: "0.2.0"
+    version: "0.3.0"
     deps: [
         Dep { name: "blas", source: .Blood }
         Dep { name: "kmeans", source: .Blood, caps: [.Scheduler] }

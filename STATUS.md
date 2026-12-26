@@ -1,6 +1,6 @@
 ---
 project: trabecule
-version: 0.2.0
+version: 0.3.0
 updated: 2026-12-25
 toolchain: 0.0.23
 overall: partial
@@ -27,8 +27,8 @@ milestones:
     agent_days: 3
   - id: W4
     status: done
-    gate: "SQ8 1 B/dim; PQ 8 B/vector; rerank recall@10 >= 0.9"
-    evidence: "quant_tests 2 pass; pq_tests 4 pass (ADC 0.86, rerank 1.00); OPQ open (no optimizer in pkg/kmeans)"
+    gate: "SQ8 1 B/dim; PQ 8 B/vector; IVFPQ residual codes; rerank recall@10 >= 0.9"
+    evidence: "quant_tests 2 pass; pq_tests 9 pass (ADC 0.86, rerank 1.00, IVFPQ recall + nprobe monotonicity); OPQ open (no optimizer in pkg/kmeans)"
     agent_days: 4
   - id: W5
     status: done
@@ -37,13 +37,13 @@ milestones:
     agent_days: 2
   - id: W6
     status: done
-    gate: "snapshot byte-identity; gguf/arrow/mmap loaders; wasm search runs"
-    evidence: "store_tests 4 pass; loaders_tests 6 pass; wasm32-wasip1 30091 B, Node WASI exit 0"
+    gate: "snapshot byte-identity; gguf/arrow/mmap loaders; wasm browser demo runs"
+    evidence: "store_tests 4 pass; loaders_tests 6 pass; web demo 59553 B embedded wasm, Node + headless Chrome verified"
     agent_days: 4
   - id: W7
     status: partial
-    gate: "obs + bench + CI done; SIFT1M + differential open"
-    evidence: "obs_tests 6 pass; bench/run.blood ledger lines; ci.yml queued on GitHub Actions (no runner picked up yet)"
+    gate: "siftsmall recall@10 >= 0.99; differential published; alloc-free insert; SIFT1M + parallel build open"
+    evidence: "siftsmall 10k x 128: 1.000 @ ef 32, build 500.9 s; differential 0.991 @ 2.2k QPS vs hnswlib 0.994 @ 48k; insert allocs 60.7x fewer; CI queued, not observed"
     agent_days: 3
 ---
 
@@ -64,7 +64,7 @@ blood run main                                             # bench/run.blood, wr
 | --- | --- | --- |
 | type + ownership | `blood check` | ok |
 | lint | `blood lint .` | `ok: 0 lint findings` (`blood-lint.json` allows `unwired_export` for library API) |
-| unit/integration | `blood test` | `passed=47 failed=0 refused=0` |
+| unit/integration | `blood test` | `passed=57 failed=0 refused=0` |
 | measured ledger | `blood test ledger_tests.blood -k ledger --show-output` | recall@10 1.0 at ef=16/32/64 on 800x16; 1.4k-3.1k QPS native |
 | warm zero-alloc | `blood test hnsw.blood -k budget` | pass (`@budget(max_heap_allocs: 0)`) |
 | model proof | `blood test verify_model_tests.blood` | 3 pass (Proved, Caught, Proved) |
@@ -73,7 +73,10 @@ blood run main                                             # bench/run.blood, wr
 | filtered recall | `blood test filter.blood` | 6 pass (filtered recall@5 1.0) |
 | loaders + mmap | `blood test loaders.blood` | 6 pass |
 | ledger/obs | `blood test obs.blood` | 6 pass |
-| wasm | `blood build wasm/search.blood --target wasm32-wasip1` | 30091 B, Node WASI exit 0 (see wasm/README.md) |
+| wasm | `blood build wasm/... --target wasm32-wasip1` | probe 30091 B; browser demo `web/search.wasm` 59553 B, headless Chrome renders hits |
+| sift | `TRABECULE_SIFT_DIR=/tmp/siftsmall-dl/siftsmall blood test bench/sift_tests.blood --show-output` | recall@10 1.000 at ef 32, 0.987 at ef 16 (siftsmall 10k x 128) |
+| differential | see bench/differential.md | 0.99 target: trabecule 0.991 @ 2,244 QPS; hnswlib 0.994 @ 48,034; usearch 0.994 @ 46,860 |
+| insert allocs | `blood profile trabecule.main --alloc` (bench/perf.md) | 54.3k → 895 allocs, 8.3 MiB → 915 KiB |
 
 ## Handoff log
 
@@ -81,6 +84,12 @@ blood run main                                             # bench/run.blood, wr
   `kmeans` and `verify` dependency seams (`blood pkg lock` verified). HNSW ported to flat SoA +
   slot arena; neighbour heuristic, mutual links and pruning match hnswlib semantics. SQ8 and
   snapshot shipped.
+- **2026-12-26 — v0.3.0 (swarm 2).** Five more worktrees merged: `datasets.blood` (fvecs/ivecs) +
+  real siftsmall ledger, `bench/differential.md` vs hnswlib/USearch, IVFPQ on `pq.blood`,
+  alloc-free insert path in `hnsw.blood` (`bench/perf.md`), browser wasm demo in `web/`.
+  57/57 tests, lint 0, check ok. CI runs remain queued on GitHub Actions (not observed).
+  Open: SIFT1M, QPS parity with C++ SIMD libraries, OPQ, parallel build.
+
 - **2026-12-25 — v0.2.0 (swarm).** Four parallel worktrees merged: `pq.blood` (PQ on
   `pkg/kmeans`), `filter.blood` (allow-list traversal, RRF, ColBERT MaxSim), `loaders.blood`
   (`pkg/gguf`, `pkg/arrow`, mmap) + wasm probe, `obs.blood` + `bench/run.blood` + CI workflow.

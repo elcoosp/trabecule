@@ -28,9 +28,11 @@ itself), no `unsafe`, no FFI, no garbage collector. The `dx:` test in
 | Loaders | [loaders.blood](loaders.blood) | `pkg/gguf` f32 tensors, `pkg/arrow` float columns, mmap snapshots |
 | WASM | [wasm/README.md](wasm/README.md) | 30 KB wasm32-wasip1 search probe (Node WASI exit 0) |
 | Ledger | [obs.blood](obs.blood), [bench/run.blood](bench/run.blood) | typed ledger rows, percentile/recall/SLO, bench entry writing `bench/ledger.jsonl` |
+| Datasets | [datasets.blood](datasets.blood) | `.fvecs` / `.ivecs` loaders for SIFT-format corpora |
+| Browser demo | [web/index.html](web/index.html) | self-contained page with an embedded 59.5 KB wasm32-wasip1 HNSW search binary |
 
-Not shipped yet, and never claimed: SIFT1M numbers, differential vs hnswlib/USearch, OPQ,
-IVF-PQ, parallel build. See [ROADMAP.md](ROADMAP.md) and [STATUS.md](STATUS.md).
+Not shipped yet, and never claimed: SIFT1M numbers, QPS parity with C++ SIMD libraries, OPQ,
+parallel build. See [ROADMAP.md](ROADMAP.md) and [STATUS.md](STATUS.md).
 
 ## Use it
 
@@ -57,6 +59,14 @@ On a Mac mini (macOS arm64), 800 x 16 seeded vectors, 20 queries, k=10, `blas.Re
 
 Raw lines: [bench/ledger.jsonl](bench/ledger.jsonl). Every claim and its evidence:
 [CLAIMS.md](CLAIMS.md).
+
+Real **siftsmall** (10k x 128, L2, M=16, efConstruction=200, 100 queries): recall@10 **1.000**
+at ef 32 and above (0.987 at ef 16), build 500.9 s, `unreachable=0`
+([bench/sift.md](bench/sift.md)).
+
+Differential at recall@10 ~0.99 (2000 x 32, 100 queries, single thread): trabecule 0.991 @
+2,244 QPS, hnswlib 0.994 @ 48,034 QPS, usearch 0.994 @ 46,860 QPS — the gap is the scalar
+`blas.Ref` distance kernel ([bench/differential.md](bench/differential.md)).
 
 ## Design in one screen
 

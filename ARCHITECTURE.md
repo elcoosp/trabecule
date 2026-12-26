@@ -37,9 +37,13 @@ store.blood      to_bytes / from_bytes / content_hash / save / load (magic TRAB 
 pq.blood         Pq: product quantization on pkg/kmeans, ADC tables, rerank search
 filter.blood     Allow predicate bitset, filtered HNSW traversal, RRF fusion, ColBERT MaxSim
 loaders.blood    gguf_matrix (pkg/gguf), arrow_vectors (pkg/arrow), map_bytes/load_mapped (std.ReadMap)
+datasets.blood   fvecs / ivecs readers for SIFT-format corpora (Dataset, IdTable, read_fvecs, read_ivecs)
 obs.blood        BuildRow/SearchRow ledger rows (JSON lines), percentile, recall_mean, SLO
 bench/run.blood  seeded bench entry that prints and writes bench/ledger.jsonl
-wasm/            wasm32-wasip1 search probe + build/run recipe
+bench/export/    standalone nested package that writes the differential corpus as fvecs
+bench/*.md       measured ledgers: perf.md, differential.md, sift.md
+wasm/            wasm32-wasip1 probes + build/run recipe
+web/             self-contained browser demo (index.html + embedded 59.5 KB wasm32-wasip1 binary)
 *_tests.blood    unit + integration + budget + model gates (sibling naming convention)
 ledger_tests.blood  measured recall@k / QPS ledger (prints JSON lines)
 ```
@@ -172,12 +176,29 @@ byte-for-byte (`store_tests.blood`), and `content_hash` is the address of that p
   `recall_mean`, `Slo.meets`; the bench entry runs a seeded corpus sweep and writes
   `bench/ledger.jsonl`.
 
-## 10. What is NOT here yet (honest gaps)
+## 10. v0.3.0 additions
 
-- SIFT1M / GloVe recall@10 numbers and a differential benchmark vs hnswlib / USearch (W7).
-- OPQ and IVF-PQ.
-- Parallel HNSW build inside the index (neighbours insert); `pkg/kmeans` parallelism is used by
-  IVF and PQ today.
-- Browser-side wasm execution (probe verified under Node WASI only), and the CI workflow's
-  first observed run.
-- Byte-identity goldens on Linux x86_64 (measured on macOS arm64 only).
+- **Insert path is allocation-free** (`bench/perf.md`): `select_heuristic` works on node indices
+  through reusable scratch (`sel_c`, `sel_d`, `sel_u`, `sel_dis`, `chosen`, `kept`), the prune
+  path reuses `load_list`/`sc_id`, and the beam's `rh_d` is reused as the candidate distance
+  vector. Allocations 54.3k → 895 (60.7x), heap 8.3 MiB → 915 KiB, graph byte-identical.
+- **IVFPQ** (`pq.blood`): coarse k-means on ids, residual PQ per subspace, flat inverted lists,
+  per-probed-list ADC table, `search` / `search_rerank`. OPQ is documented as not implemented
+  (no SVD/Procrustes optimizer in `pkg/kmeans` or `std`).
+- **Datasets** (`datasets.blood`): `read_fvecs` / `read_ivecs` for SIFT-format corpora with
+  truncation and shape refusals; `bench/sift.md` records a measured siftsmall ledger.
+- **Differential** (`bench/differential.md`): same corpus and parameters against hnswlib 0.8.0
+  and usearch 2.23.0; the measured gap is the scalar `blas.Ref` distance kernel.
+- **Browser demo** (`web/index.html`): one HTML page with the wasm32-wasip1 binary embedded
+  base64, a minimal WASI shim (`web/glue.js`), verified under Node and headless Chrome.
+- **CI** (`.github/workflows/ci.yml`): installs Blood 0.0.23, `blood pkg fetch`, then check,
+  lint, test on macOS 15 and Ubuntu 24.04. Runs stayed queued upstream; no completed run has
+  been observed yet.
+
+## 11. What is NOT here yet (honest gaps)
+
+- SIFT1M recall@10 (siftsmall is measured; ~50 ms/insert here makes 1M a ~14 h build).
+- QPS parity with hnswlib / USearch at equal recall (~21x gap at recall 0.99).
+- OPQ; IVF-PQ at scale.
+- Parallel HNSW build inside the index (deferred, reason in `bench/perf.md`).
+- Cross-host (Linux x86_64) golden byte-identity and the CI workflow's first observed run.
