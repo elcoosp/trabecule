@@ -1,7 +1,8 @@
 /// `trabecule` HNSW: the canonical hnswlib algorithm over flat SoA buffers. Nodes live in
 /// `vectors` (row-major `n * dim`), levels in `levels`, and every node-layer adjacency list is a
 /// singly linked list of reused slots (`slot_to`/`slot_next`/`slot_free`) — one arena, no GC.
-/// Distances run on `blas.Blas` through [[Metric]].
+/// Distances run through [[Metric]]: `std.simd.f32x8` by default, or the `blas.Blas` seam when
+/// `Config.kernel` is `.Blas`.
 namespace trabecule
 
 /// Sentinel for "no node", "no head" or "no slot".
@@ -18,6 +19,7 @@ pub struct Config {
     pub m: u64 = 16
     pub ef_construction: u64 = 200
     pub seed: u64 = 0
+    pub kernel: Kernel = .Simd
 }
 
 /// One neighbour of a query: the caller's `id` and the lower-is-better `score`.
@@ -40,6 +42,7 @@ pub struct Hnsw {
     priv cfg: Config
     priv dim: u64
     priv metric: Metric
+    priv kernel: Kernel
     priv m: u64
     priv max_m0: u64
     priv ef_construction: u64
@@ -93,6 +96,7 @@ pub fn Hnsw.new(cfg: Config) -> Hnsw fails { HnswError } {
         cfg: cfg,
         dim: cfg.dim,
         metric: cfg.metric,
+        kernel: cfg.kernel,
         m: cfg.m,
         max_m0: cfg.m * 2u64,
         ef_construction: cfg.ef_construction,
@@ -263,20 +267,26 @@ priv fn link_has(h: Hnsw, node: u32, layer: u64, nb: u32) -> bool {
     false
 }
 
-/// Distance between slice `q` and node `node`'s stored vector, on `blas.Blas`.
+/// Distance between slice `q` and node `node`'s stored vector, dispatched on `h.kernel`.
 priv fn dist_node(h: Hnsw, q: [f32], node: u32) -> f32 needs { blas.Blas } fails { HnswError } {
     let base = node.to_u64() * h.dim
     let row = h.vectors.view_of()[base..base + h.dim]
-    distance(h.metric, q, row) catch { _ => fail HnswError.Blas }
+    match h.kernel {
+        .Simd => distance_simd(h.metric, q, row),
+        .Blas => distance(h.metric, q, row) catch { _ => fail HnswError.Blas },
+    }
 }
 
-/// Distance between the stored vectors of two nodes, on `blas.Blas`.
+/// Distance between the stored vectors of two nodes, dispatched on `h.kernel`.
 priv fn dist_pair(h: Hnsw, a: u32, b: u32) -> f32 needs { blas.Blas } fails { HnswError } {
     let ab = a.to_u64() * h.dim
     let bb = b.to_u64() * h.dim
     let ra = h.vectors.view_of()[ab..ab + h.dim]
     let rb = h.vectors.view_of()[bb..bb + h.dim]
-    distance(h.metric, ra, rb) catch { _ => fail HnswError.Blas }
+    match h.kernel {
+        .Simd => distance_simd(h.metric, ra, rb),
+        .Blas => distance(h.metric, ra, rb) catch { _ => fail HnswError.Blas },
+    }
 }
 
 /// Bumps the visit stamp and zeroes it after `u32.MAX` uses.

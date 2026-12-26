@@ -40,6 +40,38 @@ test "hnsw builds a valid graph and reaches high recall on 200 random 16-dim vec
     assert mean >= 0.9f64
 }
 
+test "config defaults to the simd kernel and the blas kernel still serves the seam" {
+    let cfg = Config { dim: 8u64 }
+    assert cfg.kernel == .Simd
+    let dim: u64 = 16u64
+    let idx = Hnsw.new(Config { dim: dim, metric: .L2, m: 8u64, ef_construction: 64u64, seed: 9u64 })?
+    let blas_idx = Hnsw.new(Config { dim: dim, metric: .L2, m: 8u64, ef_construction: 64u64, seed: 9u64, kernel: .Blas })?
+    for i in 0..80u64 {
+        let v = gen_vec(i + 1u64, dim)
+        idx.insert(i, v.view_of())?
+        blas_idx.insert(i, v.view_of())?
+    }
+    let q = gen_vec(7777u64, dim)
+    let want = idx.brute_force(q.view_of(), 10u64)?
+    let simd_hits = idx.search(q.view_of(), 10u64, 64u64)?
+    let blas_hits = blas_idx.search(q.view_of(), 10u64, 64u64)?
+    assert recall_at(simd_hits.view_of(), want.view_of()) >= 0.9f64
+    assert recall_at(blas_hits.view_of(), want.view_of()) >= 0.9f64
+}
+
+test "cosine simd kernel agrees with the blas reference over full blocks and a tail" {
+    provide { blas.Ref } {
+        let dim: u64 = 37u64
+        let x = gen_vec(31u64, dim)
+        let y = gen_vec(47u64, dim)
+        let ref_cos = cosine_dist(x.view_of(), y.view_of()) ?? -1.0
+        let simd_cos = cosine_simd(x.view_of(), y.view_of())
+        let simd_dist = distance_simd(.Cosine, x.view_of(), y.view_of())
+        assert (ref_cos - simd_cos).abs() < 0.001
+        assert (simd_cos - simd_dist).abs() < 0.0001
+    }
+}
+
 test "tombstoned ids never come back but the graph stays navigable" {
     let dim: u64 = 8u64
     let idx = Hnsw.new(Config { dim: dim, m: 4u64, ef_construction: 32u64, seed: 3u64 })?
