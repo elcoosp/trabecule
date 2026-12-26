@@ -5,7 +5,7 @@
   "language": "blood",
   "toolchain": "0.0.23",
   "license": "MIT OR Apache-2.0",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "tags": [
     "ann",
     "vector-search",
@@ -22,14 +22,16 @@
     "trabecule"
   ],
   "highlights": [
-    "HNSW (hnswlib algorithm) on flat SoA vectors, recycled slot arena, allocation-free warm search, comptime SIMD distance kernel (default) with a blas.Blas kernel option",
+    "HNSW (hnswlib algorithm) on flat SoA vectors, recycled slot arena, allocation-free warm search, comptime SIMD distance kernel, parallel batch query",
+    "4-node link-rule invariant proved exhaustively with pkg/verify (3 mutants caught), SLO gates in slo.toml",
     "graph degree invariant proved exhaustively with pkg/verify, mutation gate caught by verify.breaks",
     "real siftsmall recall@10 1.000 at ef>=32; SIFT1M 20k-prefix recall@10 0.9925 at ef 32",
     "IVF on pkg/kmeans, SQ8, PQ and IVFPQ with exact rerank, OPQ-pca learned rotation",
-    "filtered ANN traversal with allow-list predicates, RRF hybrid fusion, ColBERT MaxSim rerank",
+    "sharded parallel build and query over std.tasks.Tasks (4.2x build speed-up on 4 shards) + Hnsw.search_batch",
     "sharded parallel build and query over std.tasks.Tasks (4.2x build speed-up on 4 shards)",
     "gguf tensor and arrow column ingest, mmap snapshots, fvecs/ivecs loaders, TRAB v1 content-addressed snapshots",
     "on-device browser wasm demo (wasm32-wasip1, embedded in one HTML page), cross-host goldens macOS + Linux",
-    "zero unsafe, zero FFI, no GC; warm search_into proven zero heap allocation with @budget(max_heap_allocs: 0)"
+    "zero unsafe, zero FFI, no GC; warm search_into proven zero heap allocation with @budget(max_heap_allocs: 0)",
+    "alternating OPQ (orthogonal Procrustes refinement) on top of PQ: 0.52 vs 0.42 ADC recall on non-isotropic data"
   ]
 }

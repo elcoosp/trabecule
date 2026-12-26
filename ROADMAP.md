@@ -60,6 +60,12 @@ milestones:
     gate: "SIMD default kernel faster at equal recall; sharded build; goldens identical on Linux; CI green"
     evidence: "bench/qps.md (3.3x build, 2.3-6.5x QPS); bench/shard.md (4.2x); bench/opq.md; goldens 4/4 macOS + Linux; bench/ci.md run 51877375234 success"
     agent_days: 4
+  - id: W9
+    title: search-loop round 2, parallel batch query, alternating OPQ, 4-node verify proof, SLO gates
+    status: done
+    gate: "QPS +20% at equal recall; OPQ refinement beats PQ on non-isotropic data; 4-node proof; slo.toml"
+    evidence: "bench/qps.md Round 2; bench/opq.md; verify_model_tests 9 tests; slo_tests + SLO.md"
+    agent_days: 4
 ---
 
 # trabecule — Roadmap v1.0.0
@@ -81,6 +87,7 @@ not met yet), **todo** (not started). Nothing is marked done without evidence in
 | G6 | snapshot byte-identity; wasm search <= size budget | met (30 KB probe; 59.5 KB browser demo; headless Chrome renders hits) |
 | G7 | recall@10 >= 0.99 SIFT; differential vs hnswlib/USearch; QPS>=target | partial: siftsmall 1.000 at ef 32; SIFT1M prefix 0.9925 at ef 32; differential published (0.991 @ 2.6k vs 48k QPS); full SIFT1M + QPS parity open |
 | G8 | SIMD kernel default, sharded build, OPQ-pca, cross-host goldens, CI green | met |
+| G9 | search-loop round 2, batch query, alternating OPQ, 4-node proof, SLO gates | met |
 
 ## W0 — Skeleton and ratchet (2 agent-days) — done
 

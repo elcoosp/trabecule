@@ -36,6 +36,8 @@ ivf.blood        Ivf: pkg/kmeans centroids, flat inverted lists, nprobe search
 store.blood      to_bytes / from_bytes / content_hash / save / load (magic TRAB v1, BLAKE3 trailer)
 pq.blood         Pq: product quantization on pkg/kmeans, ADC tables, rerank search; Opq (OPQ-pca); IvfPq
 shard.blood      Sharded: parallel build/query across HNSW shards over std.tasks.Tasks
+batch.blood      Hnsw.search_batch: parallel batch query with one SearchScratch per worker
+slo.toml         measured SLO gates (parsed by slo_tests.blood, mapped in SLO.md)
 filter.blood     Allow predicate bitset, filtered HNSW traversal, RRF fusion, ColBERT MaxSim
 loaders.blood    gguf_matrix (pkg/gguf), arrow_vectors (pkg/arrow), map_bytes/load_mapped (std.ReadMap)
 datasets.blood   fvecs / ivecs readers for SIFT-format corpora (Dataset, IdTable, read_fvecs, read_ivecs)
@@ -214,7 +216,26 @@ byte-for-byte (`store_tests.blood`), and `content_hash` is the address of that p
   a TRAB snapshot fixture, SQ8/PQ codes and BLAKE3 digests, identical on macOS arm64 and
   Linux x86_64 (Docker). CI (`bench/ci.md`) is green on `main` for both matrix legs.
 
-## 12. What is NOT here yet (honest gaps)
+## 12. v0.5.0 additions
+
+- **Search loop round 2** (`hnsw.blood`, `bench/qps.md` Round 2): direct slot-list scan,
+  hoisted metric/dim/kernel state and cached slice views, one combined heap (`HeapNode`),
+  `SearchScratch` split so a read-only `search_core` writes only scratch. +20-28% QPS at
+  equal recall over v0.4.0; warm `search_into` still allocates 0 bytes.
+- **Parallel batch query** (`batch.blood`): `Hnsw.search_batch(h, queries, nq, k, ef)` splits
+  queries over `std.tasks.Tasks`, one reusable `SearchScratch` per worker, `nq * k` slots
+  (pad sentinel `u64.MAX`). Byte-identical to sequential for both kernels.
+- **Alternating OPQ** (`Opq` in `pq.blood`): PCA rotation then 8 alternating iterations of
+  PQ assignment and orthogonal Procrustes (Jacobi SVD of A = sum y t^T, Q = V D U^T, det +1),
+  R <- Q R. Non-isotropic corpus ADC recall 0.520 vs 0.4225 (Pq) and 0.4275 (Opq-pca).
+- **4-node verify model** (`verify_model_tests.blood`): 6 pair bits, cap 2 reaches 41 states
+  and cap 3 all 64, both `Proved`; three mutants (dropped guard, half guard, self-loop) are
+  `Caught` with pinned FailureIds.
+- **SLO gates** (`slo.toml`, `slo_tests.blood`, `SLO.md`): flat `key = value` gates matching
+  recorded evidence; parsed with a tiny hand parser because `package.blood` has no `toml`
+  test dependency.
+
+## 13. What is NOT here yet (honest gaps)
 
 - SIFT1M recall@10 (siftsmall is measured; ~50 ms/insert here makes 1M a ~14 h build).
 - QPS parity with hnswlib / USearch at equal recall (~21x gap at recall 0.99).

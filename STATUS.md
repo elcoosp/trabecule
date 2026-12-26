@@ -1,6 +1,6 @@
 ---
 project: trabecule
-version: 0.4.0
+version: 0.5.0
 updated: 2026-12-25
 toolchain: 0.0.23
 overall: partial
@@ -45,6 +45,11 @@ milestones:
     gate: "siftsmall recall@10 >= 0.99; differential published; alloc-free insert; full SIFT1M + QPS parity open"
     evidence: "siftsmall 10k x 128: 1.000 @ ef 32; SIFT1M 20k prefix: 0.9925 @ ef 32; differential published; insert allocs 60.7x fewer; CI green on main (macOS + Ubuntu)"
     agent_days: 3
+  - id: W9
+    status: done
+    gate: "search loop round 2; batch query; alternating OPQ; 4-node verify proof; slo.toml"
+    evidence: "bench/qps.md Round 2 (+20-28% seq, 29,249 QPS batch ef40 on 10 workers); bench/opq.md (0.52 vs 0.42); verify 4-node 64 states Proved + 3 mutants caught; slo_tests + SLO.md"
+    agent_days: 4
   - id: W8
     status: done
     gate: "SIMD kernel default; sharded parallel build; OPQ-pca; cross-host goldens; CI observed"
@@ -69,7 +74,7 @@ blood run main                                             # bench/run.blood, wr
 | --- | --- | --- |
 | type + ownership | `blood check` | ok |
 | lint | `blood lint .` | `ok: 0 lint findings` (`blood-lint.json` allows `unwired_export` for library API) |
-| unit/integration | `blood test` | `passed=74 failed=0 refused=0` |
+| unit/integration | `blood test` | `passed=86 failed=0 refused=0` |
 | measured ledger | `blood test ledger_tests.blood -k ledger --show-output` | recall@10 1.0 at ef=16/32/64 on 800x16; 1.4k-3.1k QPS native |
 | warm zero-alloc | `blood test hnsw.blood -k budget` | pass (`@budget(max_heap_allocs: 0)`) |
 | model proof | `blood test verify_model_tests.blood` | 3 pass (Proved, Caught, Proved) |
@@ -87,6 +92,9 @@ blood run main                                             # bench/run.blood, wr
 | SIFT1M prefix | `bench/sift1m.md` (20k x 128, 200 queries) | recall@10 0.9925 at ef 32, 0.9985 at ef 64, 1.000 at ef 128 |
 | cross-host goldens | `goldens_tests.blood` (macOS arm64 + Linux x86_64 Docker) | 4/4 on both, identical digests |
 | CI | `gh run list -R elcoosp/trabecule` (bench/ci.md) | run 51877375234 success on ubuntu-24.04 and macos-15 |
+| QPS round 2 | `bench/qps.md` Round 2 | +1.20x-1.28x sequential, batch 29,249 QPS at ef 40 (10 workers) |
+| verify 4-node | `blood test verify_model_tests.blood` | Proved on 41 / 64 states, 3 mutants Caught |
+| SLO | `blood test slo_tests.blood` | gates in slo.toml parse and evaluate |
 
 ## Handoff log
 
@@ -94,6 +102,12 @@ blood run main                                             # bench/run.blood, wr
   `kmeans` and `verify` dependency seams (`blood pkg lock` verified). HNSW ported to flat SoA +
   slot arena; neighbour heuristic, mutual links and pruning match hnswlib semantics. SQ8 and
   snapshot shipped.
+- **2026-12-26 — v0.5.0.** Search-loop round 2 (direct slot scan, hoisted state, combined
+  heap, `SearchScratch`) + `Hnsw.search_batch` parallel query; alternating OPQ with Procrustes
+  refinement; 4-node `pkg/verify` proof (cap 2: 41 states, cap 3: 64 states) with three caught
+  mutants; `slo.toml` + SLO gate tests. 86/86 tests, lint 0, check ok. The fifth subagent
+  (SIFT 100k) was stopped and the measurement run by hand.
+
 - **2026-12-26 — v0.4.0 (swarm 3).** Five more worktrees merged: comptime SIMD kernel
   (`Config.kernel`, default `.Simd`, 3.3x build / 2.3-6.5x QPS at equal recall, `.Blas` kept),
   `shard.blood` (parallel sharded build/search, 4.2x on 4 shards), `Opq` (OPQ-pca via Jacobi

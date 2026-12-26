@@ -41,6 +41,10 @@ Every claim names its evidence. Anything without a measured evidence line is lis
 | OPQ-pca: Jacobi eigendecomposition, rotation orthogonality <= 1.2e-7; ADC recall@10 0.840 vs Pq 0.860 on i.i.d. uniform 400 x 32 (no gain claimed on isotropic data) | `bench/opq.md`, `pq_tests.blood` (13 tests) | native |
 | Cross-host goldens (distances bits, TRAB snapshot fixture, SQ8/PQ codes, BLAKE3) identical on macOS arm64 and Linux x86_64 (Ubuntu 24.04, Docker, Blood 0.0.23) | `goldens_tests.blood`, `bench/ci.md` | macOS arm64 + Linux x86_64 |
 | CI green on `main` for ubuntu-24.04 and macos-15 | `bench/ci.md` (run 51877375234 success) | GitHub Actions |
+| Search-loop round 2: +1.20x to +1.28x sequential QPS at equal recall (0.991 @ 6,581 QPS at ef 40 on 2k x 32); batch query 29,249 QPS at ef 40 with 10 workers, byte-identical results | `bench/qps.md` Round 2, `batch_tests.blood` | native, macOS arm64 |
+| Alternating OPQ (orthogonal Procrustes refinement, 8 iterations): ADC recall@10 0.520 vs Pq 0.4225 and Opq-pca 0.4275 on a non-isotropic 400 x 32 corpus; 0.875 vs 0.860 on i.i.d. uniform | `bench/opq.md`, `pq_tests.blood` | native, `PoolTasks` |
+| 4-node link-rule model proved exhaustively (cap 2: 41 states; cap 3: 64 states) and 3 mutants caught (dropped guard, half guard, self-loop) | `verify_model_tests.blood` | native, `pkg/verify` |
+| SLO gates recorded in slo.toml and checked by tests | `slo.toml`, `slo_tests.blood`, `SLO.md` | native |
 | Tombstoned ids never reappear and the graph stays navigable | `hnsw_tests.blood` | native |
 | The README five-line DX compiles and runs | `hnsw_tests.blood` `dx:` test | native |
 
@@ -48,10 +52,11 @@ Every claim names its evidence. Anything without a measured evidence line is lis
 
 - recall@10 on SIFT1M itself (siftsmall 10k and a SIFT1M 20k prefix are measured; 1M at
   ~43.5 ms/insert is ~12 h single-threaded here).
-- QPS parity with hnswlib / USearch at equal recall: gap ~18x at 0.99 after the SIMD kernel
-  (2,597 vs 48,034 QPS; the measurement host was loaded); a native distance provider or
-  deeper kernel work is the next lever.
-- Full alternating OPQ (OPQ-pca ships; no Procrustes refinement), IVF-PQ rerank at scale.
+- QPS parity with hnswlib / USearch at equal recall, single thread: gap ~7x at 0.99 after the
+  SIMD kernel and search-loop round 2 (6,581 vs 48,034 QPS); a native distance provider or
+  deeper kernel work is the next lever. `Hnsw.search_batch` closes the gap with 10 workers
+  (29,249 QPS) but that is multi-threaded and not an equal comparison.
+- IVF-PQ rerank at scale.
 - Parallel build inside one index (sharded build is measured: 4.2x on 4 shards).
 - `pkg/verify` proof on a full-size HNSW graph (the model covers the 3-node link rule; the
   full graph is gated by runtime `validate()` plus recall measurements).
