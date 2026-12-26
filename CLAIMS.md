@@ -38,6 +38,7 @@ Every claim names its evidence. Anything without a measured evidence line is lis
 | Comptime SIMD kernel (default) vs the `.Blas` kernel on the differential corpus: build 34,530 -> 10,465 ms (3.3x), QPS 2.3x-6.5x at equal recall (0.991 @ 2,597 QPS at ef 40) | `bench/qps.md` (paired, same tree and load) | native, macOS arm64 |
 | Sharded parallel build: 800 x 16 on 10 cores, 4 shards 2,084 ms vs 1 shard 8,773 ms (4.2x) | `bench/shard.md` | native, `PoolTasks` |
 | SIFT1M prefix (first 20,000 base vectors, 200 queries vs exact prefix brute force): recall@10 0.965 / 0.9925 / 0.9985 / 1.000 at ef 16/32/64/128; build 869.9 s | `bench/sift1m.md` (SIFT1M from ftp.irisa.fr, sha256 recorded) | native, macOS arm64 |
+| SIFT1M 100k prefix with the `.Simd` kernel: recall@10 0.917 / 0.973 / 0.996 / 0.998 at ef 16/32/64/128; build 656.5 s (6.57 ms/insert, ~1.8 h per 1M extrapolated) | `bench/sift1m.md` Round 2 | native, macOS arm64 |
 | OPQ-pca: Jacobi eigendecomposition, rotation orthogonality <= 1.2e-7; ADC recall@10 0.840 vs Pq 0.860 on i.i.d. uniform 400 x 32 (no gain claimed on isotropic data) | `bench/opq.md`, `pq_tests.blood` (13 tests) | native |
 | Cross-host goldens (distances bits, TRAB snapshot fixture, SQ8/PQ codes, BLAKE3) identical on macOS arm64 and Linux x86_64 (Ubuntu 24.04, Docker, Blood 0.0.23) | `goldens_tests.blood`, `bench/ci.md` | macOS arm64 + Linux x86_64 |
 | CI green on `main` for ubuntu-24.04 and macos-15 | `bench/ci.md` (run 51877375234 success) | GitHub Actions |
@@ -50,8 +51,9 @@ Every claim names its evidence. Anything without a measured evidence line is lis
 
 ## Open (not measured, not claimed)
 
-- recall@10 on SIFT1M itself (siftsmall 10k and a SIFT1M 20k prefix are measured; 1M at
-  ~43.5 ms/insert is ~12 h single-threaded here).
+- recall@10 on SIFT1M itself (siftsmall 10k, a SIFT1M 20k prefix and a 100k prefix are
+  measured; 1M at 6.57 ms/insert is ~1.8 h single-threaded here and was not run). On the 100k
+  prefix the 0.99 gate is not reached at ef <= 128 (0.998 at ef 128).
 - QPS parity with hnswlib / USearch at equal recall, single thread: gap ~7x at 0.99 after the
   SIMD kernel and search-loop round 2 (6,581 vs 48,034 QPS); a native distance provider or
   deeper kernel work is the next lever. `Hnsw.search_batch` closes the gap with 10 workers

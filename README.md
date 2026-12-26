@@ -142,7 +142,7 @@ Real **siftsmall** (10,000 x 128, L2, `M=16`, `efConstruction=200`, 100 queries,
 
 Build: 500.9 s for 10,000 vectors, `unreachable = 0`.
 
-SIFT1M prefix (first 20,000 base vectors, 200 queries, recall vs exact brute force on the prefix) — [bench/sift1m.md](bench/sift1m.md): recall@10 0.965 at ef 16, 0.9925 at ef 32, 0.9985 at ef 64, 1.000 at ef 128; build 869.9 s (43.5 ms/insert, extrapolating to ~12 h for the full 1M single-threaded — SIFT1M itself is not claimed as measured).
+SIFT1M prefix, first 100,000 base vectors, 200 queries, recall vs exact prefix brute force, default `.Simd` kernel — [bench/sift1m.md](bench/sift1m.md): recall@10 0.917 at ef 16, 0.973 at ef 32, 0.996 at ef 64, 0.998 at ef 128; build 656.5 s (6.57 ms/insert, which extrapolates to ~1.8 h for the full 1M single-threaded; SIFT1M itself is not claimed as measured). A 20,000-vector prefix with the earlier `.Blas` kernel reached 0.9925 at ef 32.
 
 Differential at recall@10 ~0.99 on 2,000 x 32 vectors, 100 queries, single thread:
 

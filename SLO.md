@@ -27,4 +27,7 @@ so `slo_tests.blood` parses the file with `std.sys.Fs.read_text` and a small fla
   comparable across the macOS arm64 and Linux x86_64 hosts.
 
 The gates are not stricter than what was measured: `ef=16` recall is explicitly below 0.99 on
-both SIFT ledgers, and full SIFT1M remains unmeasured in [CLAIMS.md](CLAIMS.md).
+both SIFT ledgers, and full SIFT1M remains unmeasured in [CLAIMS.md](CLAIMS.md). The
+`min_recall_sift1m_prefix_ef32` gate covers the 20k prefix (0.9925); on the larger 100k prefix
+recall@10 at `ef=32` is 0.973 and 0.996 at `ef=64` ([bench/sift1m.md](bench/sift1m.md) Round 2),
+which is recorded there as `met: false`.

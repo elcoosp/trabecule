@@ -90,6 +90,7 @@ blood run main                                             # bench/run.blood, wr
 | SIMD kernel | `bench/qps.md` (2000 x 32, paired .Blas vs .Simd) | build 3.3x faster; QPS 2.3x-6.5x at equal recall |
 | sharding | `bench/shard.md` (800 x 16, 10 cores) | build 4.2x faster with 4 shards |
 | SIFT1M prefix | `bench/sift1m.md` (20k x 128, 200 queries) | recall@10 0.9925 at ef 32, 0.9985 at ef 64, 1.000 at ef 128 |
+| SIFT1M 100k prefix | `bench/sift1m.md` Round 2 (.Simd, 200 queries) | recall@10 0.973 at ef 32, 0.996 at ef 64, 0.998 at ef 128; build 656.5 s (6.57 ms/insert) |
 | cross-host goldens | `goldens_tests.blood` (macOS arm64 + Linux x86_64 Docker) | 4/4 on both, identical digests |
 | CI | `gh run list -R elcoosp/trabecule` (bench/ci.md) | run 51877375234 success on ubuntu-24.04 and macos-15 |
 | QPS round 2 | `bench/qps.md` Round 2 | +1.20x-1.28x sequential, batch 29,249 QPS at ef 40 (10 workers) |

@@ -111,3 +111,44 @@ growing with `log(N)` or for memory (1M x 128 f32 = 512 MB raw vectors plus the 
 queries, exact prefix top-10), recall@10 is 0.965 at `ef=16`, 0.9925 at `ef=32`, 0.9985 at
 `ef=64` and 1.000 at `ef=128`, with 0 unreachable nodes. Recall against the full 1M SIFT1M
 ground truth and a full 1M build remain unmeasured; no SIFT1M recall claim is made.
+
+## Round 2 — default `.Simd` kernel, 100,000-vector prefix
+
+Measured 2026-12-26 on the same machine (Mac mini, macOS arm64, Blood 0.0.23), default
+`Config.kernel = .Simd` (four `f32x8` accumulators), `M=16`, `efConstruction=200`, seed 42,
+first 100,000 base vectors of the same SIFT1M archive, 200 queries, recall@10 against the exact
+in-process brute-force top-10 over the same 100k prefix.
+
+```sh
+TRABECULE_SIFT1M_DIR=/tmp/sift1m-dl/sift TRABECULE_SIFT1M_N=100000 TRABECULE_SIFT1M_Q=200 \
+  ~/.blood/default/blood test bench/sift1m_tests.blood -k sift1m --show-output --timeout 7200
+```
+
+```text
+{"kind":"build","n":100000,"dim":128,"m":16,"ef_construction":200,"build_ms":656543,"unreachable":0}
+{"kind":"search","n":100000,"dim":128,"k":10,"ef":16,"recall_at_k":0.917,"qps":3236.26}
+{"kind":"search","n":100000,"dim":128,"k":10,"ef":32,"recall_at_k":0.973,"qps":2740.75}
+{"kind":"search","n":100000,"dim":128,"k":10,"ef":64,"recall_at_k":0.996,"qps":1539.51}
+{"kind":"search","n":100000,"dim":128,"k":10,"ef":128,"recall_at_k":0.998,"qps":931.96}
+{"kind":"verdict","gate":0.99,"met":false}
+```
+
+| ef | recall@10 | QPS |
+| ---: | ---: | ---: |
+| 16 | 0.917 | 3,236 |
+| 32 | 0.973 | 2,741 |
+| 64 | 0.996 | 1,540 |
+| 128 | 0.998 | 932 |
+
+Build: 656,543 ms for 100,000 x 128 vectors = **6.57 ms/insert** (6.6x faster than the 43.49
+ms/insert of the 20k scalar run above), `unreachable = 0`. At that rate a full 1M build
+extrapolates to 1M x 6.57 ms = 6,566 s = **~1.8 h** single-threaded (sharded builds measured
+4.2x faster on 4 shards in [bench/shard.md](shard.md), so ~26 min on 4 shards — extrapolation
+only, not measured).
+
+`met: false` because the harness gate demands recall >= 0.99 at every `ef`, and `ef=16/32` are
+below it on 100k vectors; at `ef=64` recall is 0.996 and at `ef=128` 0.998. The 0.99 gate on
+this 100k prefix is not reached at the tested `ef` values — a larger `ef` or `efConstruction`
+would be needed and is not claimed.
+
+**Verdict (round 2):** 100k prefix measured, 1M still not measured.
