@@ -2,10 +2,10 @@
 
 ## Quick map
 
-- [`ARCHITECTURE.md`](ARCHITECTURE.md) — module map, HNSW port details, store format, verification strategy.
-- [`ROADMAP.md`](ROADMAP.md) — milestones W0..W7 with machine-readable front matter and gates.
-- [`STATUS.md`](STATUS.md) — ratchet: what is done/partial/todo with recorded evidence.
-- [`CLAIMS.md`](CLAIMS.md) — every claim with its evidence; open items are listed, never claimed.
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — module map, HNSW port details, store format, verification strategy.
+- [`docs/ROADMAP.md`](docs/ROADMAP.md) — milestones W0..W7 with machine-readable front matter and gates.
+- [`docs/STATUS.md`](docs/STATUS.md) — ratchet: what is done/partial/todo with recorded evidence.
+- [`docs/CLAIMS.md`](docs/CLAIMS.md) — every claim with its evidence; open items are listed, never claimed.
 
 ## The 5 useful commands
 
@@ -14,8 +14,8 @@ export PATH="$HOME/.blood/bin:$PATH"
 blood check                                         # type + ownership, whole package
 blood lint .                                        # 0 findings expected
 blood test                                          # full suite
-blood test ledger_tests.blood -k ledger --show-output   # measured recall/QPS ledger
-blood test hnsw.blood -k budget                     # @budget(max_heap_allocs: 0) warm search
+blood test tests/ledger_tests.blood -k ledger --show-output   # measured recall/QPS ledger
+blood test tests/hnsw_tests.blood -k budget                     # @budget(max_heap_allocs: 0) warm search
 ```
 
 ## Rules
@@ -26,4 +26,4 @@ blood test hnsw.blood -k budget                     # @budget(max_heap_allocs: 0
   SIMD on `std.simd`. Never simulate a seam.
 - Do not reimplement blas/kmeans/simd/verify/arena: extend the owner or call it.
 - `blood test` is the inner loop; `blood check` + `blood lint` once at the finish gate.
-- Every milestone claim needs a measured evidence line in `STATUS.md` and `CLAIMS.md`.
+- Every milestone claim needs a measured evidence line in `docs/STATUS.md` and `docs/CLAIMS.md`.

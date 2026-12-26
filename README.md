@@ -8,8 +8,8 @@
     <a href="https://github.com/elcoosp/trabecule/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/elcoosp/trabecule/ci.yml?style=flat-square&label=ci" alt="CI status"/></a>
     <a href="https://github.com/elcoosp/trabecule/releases/tag/v0.3.0"><img src="https://img.shields.io/badge/version-0.3.0-blue?style=flat-square" alt="Version 0.3.0"/></a>
     <a href="https://github.com/elcoosp/trabecule/blob/main/package.blood"><img src="https://img.shields.io/badge/blood-0.0.23-7c3aed?style=flat-square" alt="Blood 0.0.23"/></a>
-    <a href="https://github.com/elcoosp/trabecule/blob/main/STATUS.md"><img src="https://img.shields.io/badge/tests-86%20passing-brightgreen?style=flat-square" alt="86 tests passing"/></a>
-    <a href="https://github.com/elcoosp/trabecule/blob/main/CLAIMS.md"><img src="https://img.shields.io/badge/unsafe-0-brightgreen?style=flat-square" alt="Zero unsafe"/></a>
+    <a href="https://github.com/elcoosp/trabecule/blob/main/docs/STATUS.md"><img src="https://img.shields.io/badge/tests-86%20passing-brightgreen?style=flat-square" alt="86 tests passing"/></a>
+    <a href="https://github.com/elcoosp/trabecule/blob/main/docs/CLAIMS.md"><img src="https://img.shields.io/badge/unsafe-0-brightgreen?style=flat-square" alt="Zero unsafe"/></a>
     <a href="https://github.com/elcoosp/trabecule/blob/main/LICENSE-APACHE"><img src="https://img.shields.io/github/license/elcoosp/trabecule?style=flat-square" alt="License"/></a>
   </p>
   <p>
@@ -17,8 +17,8 @@
     <a href="#usage">Usage</a> •
     <a href="#benchmarks">Benchmarks</a> •
     <a href="#status">Status</a> •
-    <a href="ARCHITECTURE.md">Architecture</a> •
-    <a href="CLAIMS.md">Claims</a>
+    <a href="docs/ARCHITECTURE.md">Architecture</a> •
+    <a href="docs/CLAIMS.md">Claims</a>
   </p>
 </div>
 
@@ -64,8 +64,8 @@ unreachable=0
 ## Features
 
 - **Allocation-free warm search.** `Hnsw.search_into` reuses one stamp array, both heaps, and the neighbour and ordering scratch; a test wraps it in `@budget(max_heap_allocs: 0)`.
-- **Invariants you can check and prove.** `Hnsw.validate()` checks degree bounds (`2M` on layer 0, `M` above), level consistency, the entry point at `max_level` and reachability of every live node. `verify_model_tests.blood` proves the link-degree rule exhaustively with `pkg/verify` on the 3-node and 4-node models (`Proof.Proved`, 64 states at cap 3) and uses `verify.breaks` to prove the test catches three mutants (dropped guard, half guard, self-loop). `slo.toml` records the measured SLO gates and `slo_tests.blood` checks them.
-- **Comptime distance kernel on both seams.** `Config.kernel` defaults to `.Simd`, which dispatches every comparison to `std.simd.f32x8` kernels (four accumulators, single-pass cosine); `.Blas` keeps the `blas.Blas` contract (`sdot`, `snrm2` via `blas.Ref`) live and tested. The BLAS reference and the SIMD kernels are checked against each other in `metric_tests.blood`.
+- **Invariants you can check and prove.** `Hnsw.validate()` checks degree bounds (`2M` on layer 0, `M` above), level consistency, the entry point at `max_level` and reachability of every live node. `tests/verify_model_tests.blood` proves the link-degree rule exhaustively with `pkg/verify` on the 3-node and 4-node models (`Proof.Proved`, 64 states at cap 3) and uses `verify.breaks` to prove the test catches three mutants (dropped guard, half guard, self-loop). `slo.toml` records the measured SLO gates and `tests/slo_tests.blood` checks them.
+- **Comptime distance kernel on both seams.** `Config.kernel` defaults to `.Simd`, which dispatches every comparison to `std.simd.f32x8` kernels (four accumulators, single-pass cosine); `.Blas` keeps the `blas.Blas` contract (`sdot`, `snrm2` via `blas.Ref`) live and tested. The BLAS reference and the SIMD kernels are checked against each other in `tests/metric_tests.blood`.
 - **Compression that is measured.** SQ8 stores one byte per dimension (4x smaller than `f32`); product quantization stores 8 bytes for a 32-dim vector with ADC recall@10 0.86 and 1.00 after reranking the top 50; IVFPQ keeps residual codes in flat inverted lists; alternating OPQ (orthogonal Procrustes refinement) lifts ADC recall from 0.42 to 0.52 on non-isotropic data.
 - **Parallel shards when you need scale.** `Sharded.build` splits the corpus across HNSW shards built and queried through `std.tasks.Tasks`: a 4-shard build ran 4.2x faster than a single index on 10 cores, with the recall trade-off measured in [bench/shard.md](bench/shard.md).
 - **Filtered search and late interaction.** Allow-list predicates with tag filters (`Allow.from_tags`), `Hnsw.search_filtered` traversal, RRF fusion of dense and sparse lists, and ColBERT MaxSim reranking.
@@ -91,7 +91,33 @@ flowchart LR
     hnsw --> verify[pkg.verify model]
 ```
 
-The HNSW graph keeps vectors in one row-major `Vec<f32>`, levels in a `Vec<u8>`, and every node-layer adjacency list as a singly linked list in a recycled slot arena (`slot_to`, `slot_next`, `slot_free`). Insertion draws geometric levels from a seeded SplitMix64 stream, descends greedily, runs a beam of `ef_construction` at each layer, selects neighbours with hnswlib's heuristic plus backfill, and prunes back-links to `2M` / `M`. Deletion sets tombstones; searches skip them and the graph stays navigable. Details, the snapshot byte layout and the module map are in [ARCHITECTURE.md](ARCHITECTURE.md).
+The HNSW graph keeps vectors in one row-major `Vec<f32>`, levels in a `Vec<u8>`, and every node-layer adjacency list as a singly linked list in a recycled slot arena (`slot_to`, `slot_next`, `slot_free`). Insertion draws geometric levels from a seeded SplitMix64 stream, descends greedily, runs a beam of `ef_construction` at each layer, selects neighbours with hnswlib's heuristic plus backfill, and prunes back-links to `2M` / `M`. Deletion sets tombstones; searches skip them and the graph stays navigable. Details, the snapshot byte layout and the module map are in [ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## Repository layout
+
+```text
+package.blood          manifest: deps blas, kmeans, gguf, arrow; test dep verify
+src/                   the library (one package, namespace trabecule)
+  metric.blood         Metric, blas.Blas and std.simd distance kernels, Kernel selection
+  hnsw.blood           Hnsw graph, config, search, validate, brute_force, recall_at
+  shard.blood          Sharded parallel build and query
+  batch.blood          Hnsw.search_batch parallel query
+  ivf.blood            Ivf on pkg.kmeans
+  quant.blood          Scalar8 SQ8 codec and rerank_l2
+  pq.blood             Pq, IvfPq, Opq (OPQ-pca and alternating Procrustes refinement)
+  filter.blood         Allow predicates, filtered search, RRF, ColBERT MaxSim
+  store.blood          TRAB v1 snapshot, BLAKE3 content address, save/load
+  loaders.blood        gguf_matrix, arrow_vectors, mmap snapshot loading
+  datasets.blood       fvecs / ivecs readers
+  obs.blood            BuildRow / SearchRow ledger rows, SLO helpers
+tests/                 unit, integration, budget, golden, model-proof and SLO tests
+bench/                 measured ledgers (sift, sift1m, differential, qps, perf, shard, opq, ci), run.blood
+docs/                  ARCHITECTURE, ROADMAP, STATUS, CLAIMS, SLO, logo
+goldens/               cross-host golden digests
+web/                   self-contained browser wasm demo
+wasm/                  wasm build recipes
+slo.toml               measured SLO gates
+```
 
 ## Usage
 
@@ -125,7 +151,7 @@ blood run main                          # bench/run.blood: writes bench/ledger.j
 TRABECULE_SIFT_DIR=/tmp/siftsmall blood test bench/sift_tests.blood -k sift --show-output
 ```
 
-`datasets.blood` reads SIFT-format `.fvecs` and `.ivecs` files (`read_fvecs`, `read_ivecs_table`, `read_ivecs`).
+`src/datasets.blood` reads SIFT-format `.fvecs` and `.ivecs` files (`read_fvecs`, `read_ivecs_table`, `read_ivecs`).
 
 ## Benchmarks
 
@@ -174,19 +200,19 @@ Choose hnswlib or usearch if throughput is the only axis today. Choose trabecule
 > Pre-alpha (`0.3.0`). The API has not stabilised before 1.0; no back-compat layers are kept. Not production-ready.
 
 - Tests: 86 passing (`blood test`), `blood check` clean, `blood lint .` 0 findings.
-- Measured on macOS arm64 (Mac mini) with Blood 0.0.23. CI runs on macOS 15 and Ubuntu 24.04 (`.github/workflows/ci.yml`); the latest `main` run is green on both legs, and `goldens_tests.blood` produces identical digests on Linux x86_64 under Docker ([bench/ci.md](bench/ci.md), [goldens/README.md](goldens/README.md)).
-- Not measured yet: full SIFT1M (prefixes are), QPS parity with C++ single-thread libraries (about 7x away), and parallel build inside a single index (sharding is measured instead). Each is listed as open in [CLAIMS.md](CLAIMS.md), never claimed.
+- Measured on macOS arm64 (Mac mini) with Blood 0.0.23. CI runs on macOS 15 and Ubuntu 24.04 (`.github/workflows/ci.yml`); the latest `main` run is green on both legs, and `tests/goldens_tests.blood` produces identical digests on Linux x86_64 under Docker ([bench/ci.md](bench/ci.md), [goldens/README.md](goldens/README.md)).
+- Not measured yet: full SIFT1M (prefixes are), QPS parity with C++ single-thread libraries (about 7x away), and parallel build inside a single index (sharding is measured instead). Each is listed as open in [CLAIMS.md](docs/CLAIMS.md), never claimed.
 - `pkg/verify` proofs cover the 3-node link-rule model; full-size graphs are gated by `Hnsw.validate()` plus recall measurements.
 
 Questions and bug reports: open an issue on [GitHub](https://github.com/elcoosp/trabecule/issues).
 
 ## Learn more
 
-- [ARCHITECTURE.md](ARCHITECTURE.md) — module map, HNSW internals, snapshot format, verification strategy.
-- [CLAIMS.md](CLAIMS.md) — every claim with its evidence, and the open list.
-- [STATUS.md](STATUS.md) — milestone ratchet and gate evidence.
-- [ROADMAP.md](ROADMAP.md) — W0..W7 with gates.
+- [ARCHITECTURE.md](docs/ARCHITECTURE.md) — module map, HNSW internals, snapshot format, verification strategy.
+- [CLAIMS.md](docs/CLAIMS.md) — every claim with its evidence, and the open list.
+- [STATUS.md](docs/STATUS.md) — milestone ratchet and gate evidence.
+- [ROADMAP.md](docs/ROADMAP.md) — W0..W7 with gates.
 - [bench/](bench/) — ledgers for siftsmall, the SIFT1M prefix, the hnswlib/USearch differential, the SIMD kernel and QPS round 2, insert performance, sharding, OPQ and the JSONL recall ledger.
-- [SLO.md](SLO.md) — each `slo.toml` gate mapped to its evidence file.
+- [SLO.md](docs/SLO.md) — each `slo.toml` gate mapped to its evidence file.
 - [goldens/README.md](goldens/README.md) — cross-host golden digests (distances, snapshot fixture, SQ8/PQ codes, BLAKE3).
 - [web/README.md](web/README.md) · [wasm/README.md](wasm/README.md) — the browser demo and wasm build recipe.

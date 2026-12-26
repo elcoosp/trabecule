@@ -28,20 +28,20 @@ No reimplementation of blas, kmeans, simd, arena, soa, gguf, arrow, sketch or ve
 ```
 package trabecule  (one package, one namespace; files are the conceptual modules)
 
-metric.blood     Metric {L2, Ip, Cosine}, distance() on blas.Blas, f32x8 SIMD kernels
-hnsw.blood       Hnsw: flat SoA graph, slot arena for links, greedy + beam search,
+src/metric.blood  Metric {L2, Ip, Cosine}, distance() on blas.Blas, f32x8 SIMD kernels
+src/hnsw.blood   Hnsw: flat SoA graph, slot arena for links, greedy + beam search,
                  heuristic neighbour selection, tombstones, validate(), brute_force(), recall_at()
-quant.blood      Scalar8: per-dimension affine SQ8 codec + full-precision rerank_l2()
-ivf.blood        Ivf: pkg/kmeans centroids, flat inverted lists, nprobe search
-store.blood      to_bytes / from_bytes / content_hash / save / load (magic TRAB v1, BLAKE3 trailer)
-pq.blood         Pq: product quantization on pkg/kmeans, ADC tables, rerank search; Opq (OPQ-pca); IvfPq
-shard.blood      Sharded: parallel build/query across HNSW shards over std.tasks.Tasks
-batch.blood      Hnsw.search_batch: parallel batch query with one SearchScratch per worker
+src/quant.blood  Scalar8: per-dimension affine SQ8 codec + full-precision rerank_l2()
+src/ivf.blood    Ivf: pkg/kmeans centroids, flat inverted lists, nprobe search
+src/store.blood  to_bytes / from_bytes / content_hash / save / load (magic TRAB v1, BLAKE3 trailer)
+src/pq.blood     Pq: product quantization on pkg/kmeans, ADC tables, rerank search; Opq (OPQ-pca); IvfPq
+src/shard.blood  Sharded: parallel build/query across HNSW shards over std.tasks.Tasks
+src/batch.blood  Hnsw.search_batch: parallel batch query with one SearchScratch per worker
 slo.toml         measured SLO gates (parsed by slo_tests.blood, mapped in SLO.md)
-filter.blood     Allow predicate bitset, filtered HNSW traversal, RRF fusion, ColBERT MaxSim
-loaders.blood    gguf_matrix (pkg/gguf), arrow_vectors (pkg/arrow), map_bytes/load_mapped (std.ReadMap)
-datasets.blood   fvecs / ivecs readers for SIFT-format corpora (Dataset, IdTable, read_fvecs, read_ivecs)
-obs.blood        BuildRow/SearchRow ledger rows (JSON lines), percentile, recall_mean, SLO
+src/filter.blood Allow predicate bitset, filtered HNSW traversal, RRF fusion, ColBERT MaxSim
+src/loaders.blood gguf_matrix (pkg/gguf), arrow_vectors (pkg/arrow), map_bytes/load_mapped (std.ReadMap)
+src/datasets.blood fvecs / ivecs readers for SIFT-format corpora (Dataset, IdTable, read_fvecs, read_ivecs)
+src/obs.blood    BuildRow/SearchRow ledger rows (JSON lines), percentile, recall_mean, SLO
 bench/run.blood  seeded bench entry that prints and writes bench/ledger.jsonl
 bench/export/    standalone nested package that writes the differential corpus as fvecs
 bench/*.md       measured ledgers: perf.md, differential.md, sift.md
@@ -150,7 +150,7 @@ byte-for-byte (`store_tests.blood`), and `content_hash` is the address of that p
 - **Runtime invariants.** `Hnsw.validate()` runs on every built index in tests: degree bounds,
   level consistency, entry point, reachability.
 - **Recall gates.** rec against `brute_force` over the same index (tests) and the measured
-  ledger ([bench/ledger.jsonl](bench/ledger.jsonl), [CLAIMS.md](CLAIMS.md)).
+  ledger ([bench/ledger.jsonl](../bench/ledger.jsonl), [CLAIMS.md](CLAIMS.md)).
 - **Allocation gates.** `@budget(max_heap_allocs: 0)` over a warm `search_into`.
 - **Format gates.** Digest refusal on a flipped byte, byte-identity round-trip, disk round-trip
   through `TempDir`.
