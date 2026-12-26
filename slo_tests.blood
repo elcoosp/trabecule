@@ -1,0 +1,120 @@
+/// SLO gate tests: parse `slo.toml` (flat key = value subset, no `pkg/toml` dependency), and
+/// exercise `obs.SearchRow.meets` on a measured 200 x 16 HNSW search row.
+namespace trabecule
+
+/// The gates in `slo.toml`, typed.
+struct SloGate {
+    pub min_recall_siftsmall_ef32: f64
+    pub min_recall_sift1m_prefix_ef32: f64
+    pub max_insert_allocations: u64
+    pub min_verify_model: str
+}
+
+priv fn parse_slo(text: str) -> Result<SloGate, str> {
+    let recall_small: f64 = 0.0f64
+    let recall_prefix: f64 = 0.0f64
+    let max_alloc: u64 = 0u64
+    let verify_model: str = ""
+    let seen_small: u64 = 0u64
+    let seen_prefix: u64 = 0u64
+    let seen_alloc: u64 = 0u64
+    let seen_model: u64 = 0u64
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.len() == 0u64 || line.starts_with("#") { continue }
+        let kv = line.split("=")
+        if kv.len() != 2u64 { return .Err("expected key = value: ${line}") }
+        let key = kv[0u64].trim()
+        let val = kv[1u64].trim()
+        if key.len() == 0u64 || val.len() == 0u64 { return .Err("empty key or value: ${line}") }
+        if key == "min_recall_siftsmall_ef32" {
+            recall_small = std.num.parse_f64(val) ?? { return .Err("bad float: ${val}") }
+            seen_small += 1u64
+        } else if key == "min_recall_sift1m_prefix_ef32" {
+            recall_prefix = std.num.parse_f64(val) ?? { return .Err("bad float: ${val}") }
+            seen_prefix += 1u64
+        } else if key == "max_insert_allocations" {
+            max_alloc = std.num.parse_u64(val) ?? { return .Err("bad integer: ${val}") }
+            seen_alloc += 1u64
+        } else if key == "min_verify_model" {
+            verify_model = val.clone()
+            seen_model += 1u64
+        } else {
+            return .Err("unknown gate: ${key}")
+        }
+    }
+    if seen_small == 0u64 || seen_prefix == 0u64 || seen_alloc == 0u64 || seen_model == 0u64 {
+        return .Err("missing gate in slo.toml")
+    }
+    .Ok(SloGate {
+        min_recall_siftsmall_ef32: recall_small,
+        min_recall_sift1m_prefix_ef32: recall_prefix,
+        max_insert_allocations: max_alloc,
+        min_verify_model: verify_model,
+    })
+}
+
+test "slo.toml parses to the gates recorded in the evidence" {
+    provide { std.sys.SystemFs } {
+        let text = std.sys.Fs.read_text("slo.toml") ?? ""
+        assert text.len() > 0u64
+        match parse_slo(text) {
+            .Ok(g) => {
+                assert g.min_recall_siftsmall_ef32 == 0.99f64
+                assert g.min_recall_sift1m_prefix_ef32 == 0.99f64
+                assert g.max_insert_allocations == 1000u64
+                assert g.min_verify_model == "proved"
+            },
+            .Err(_) => assert false,
+        }
+    }
+}
+
+test "slo parser refuses malformed text" {
+    assert parse_slo("min_recall_siftsmall_ef32 0.99").is_err()
+    assert parse_slo("min_recall_siftsmall_ef32 = nope").is_err()
+    assert parse_slo("max_insert_allocations = -1").is_err()
+    assert parse_slo("unknown_gate = 1").is_err()
+    assert parse_slo("min_recall_siftsmall_ef32 = 0.99").is_err()
+}
+
+@overflow(wrap)
+priv fn slo_vec(seed: u64, dim: u64) -> Vec<f32> {
+    let v = Vec.with_capacity(dim)
+    let s = seed * 6364136223846793005u64 + 1442695040888963407u64
+    for _ in 0..dim {
+        s = s * 6364136223846793005u64 + 1442695040888963407u64
+        v.push((s >> 40u64).to_f32() / 16777216.0f32)
+    }
+    v
+}
+
+test "measured search row clears a recall SLO and fails an unreachable one" {
+    provide { std.sys.Clock.Live } {
+        let dim: u64 = 16u64
+        let n: u64 = 200u64
+        let k: u64 = 10u64
+        let nq: u64 = 20u64
+        let idx = Hnsw.new(Config { dim: dim, metric: .L2, m: 16u64, ef_construction: 100u64, seed: 42u64 })?
+        for i in 0..n {
+            let v = slo_vec(i + 1u64, dim)
+            idx.insert(i, v.view_of())?
+        }
+        let total: f64 = 0.0f64
+        let total_ns: u64 = 0u64
+        for q in 0..nq {
+            let qv = slo_vec(900000u64 + q, dim)
+            let t = std.time.Timer.start()
+            let got = idx.search(qv.view_of(), k, 32u64)?
+            total_ns += t.elapsed_ns()
+            let want = idx.brute_force(qv.view_of(), k)?
+            total += recall_at(got.view_of(), want.view_of())
+        }
+        let recall = total / nq.to_f64()
+        let qps = if total_ns == 0u64 { 0.0f64 } else { nq.to_f64() * 1000000000.0f64 / total_ns.to_f64() }
+        let row = SearchRow { n: n, dim: dim, k: k, ef: 32u64, recall_at_k: recall, qps: qps }
+        assert row.meets(Slo { min_recall: 0.9f64, min_qps: 0.0f64 })
+        assert !row.meets(Slo { min_recall: 0.9f64, min_qps: row.qps + 1.0f64 })
+        assert !row.meets(Slo { min_recall: 1.1f64, min_qps: 0.0f64 })
+    }
+}

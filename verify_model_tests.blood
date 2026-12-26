@@ -1,10 +1,11 @@
 /// Model-checked graph invariants for the HNSW link rule (`pkg/verify`).
 ///
-/// State is the undirected link set of 3 nodes (three pair bits). The only transition is the
+/// State is the undirected link set: 3 pair bits (`u8`, 8 states) or 4 nodes over 6 undirected
+/// pair bits (`u64`, 64 raw states, 41 reachable under cap 2). The only transition is the
 /// mutual-link rule HNSW uses when it connects a new node: add an edge only when both endpoints
 /// stay `<= cap` (layer 0's `2M` bound). Exploration is exhaustive over the finite state space,
-/// so a `Proved` verdict is a real proof, not a sample; the mutant drops the degree guard and
-/// must be caught by `verify.breaks`.
+/// so a `Proved` verdict is a real proof, not a sample; mutants drop the degree guard, check
+/// only one endpoint, or admit a self-loop bit, and every one must be caught by `verify.breaks`.
 namespace trabecule
 
 @derive(Copy, std.Eq, std.Hash)
@@ -100,4 +101,168 @@ test "tightening the cap below the maximum reachable degree breaks the invariant
     let sp = verify.spec<LinkModel, u8, EdgeAct>(LinkModel { cap: 0u64, bug: false })
     let found = sp.try_explore(.{ name: "hnsw_links_cap0" })
     assert found.verdict is verify.Proof.Proved { .. }
+}
+
+/// Bugs planted in the 4-node link model, each expected to trip a different check.
+@derive(Copy, Eq)
+pub enum Link4Bug {
+    None,
+    DropGuard,
+    HalfGuard,
+    SelfLoop,
+}
+
+/// 4-node HNSW link model over the 6 undirected pair bits of a `u64`.
+@derive(Copy)
+pub struct Link4Model {
+    pub cap: u64
+    pub bug: Link4Bug,
+}
+
+priv fn link4_a(p: u8) -> u8 {
+    if p == 0u8 || p == 1u8 || p == 2u8 { 0u8 }
+    else if p == 3u8 || p == 4u8 { 1u8 }
+    else { 2u8 }
+}
+
+priv fn link4_b(p: u8) -> u8 {
+    if p == 0u8 { 1u8 }
+    else if p == 1u8 { 2u8 }
+    else if p == 2u8 { 3u8 }
+    else if p == 3u8 { 2u8 }
+    else if p == 4u8 { 3u8 }
+    else { 3u8 }
+}
+
+priv fn link4_deg(s: u64, n: u8) -> u64 {
+    let d: u64 = 0u64
+    let p: u8 = 0u8
+    while p < 6u8 {
+        let bit = 1u64 << p.to_u64()
+        if (s & bit) != 0u64 && (link4_a(p) == n || link4_b(p) == n) { d += 1u64 }
+        p += 1u8
+    }
+    d
+}
+
+priv fn link4_edges(s: u64) -> u64 {
+    let c: u64 = 0u64
+    let p: u64 = 0u64
+    while p < 6u64 {
+        if (s & (1u64 << p)) != 0u64 { c += 1u64 }
+        p += 1u64
+    }
+    c
+}
+
+impl verify.Model<u64, EdgeAct> for Link4Model {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0u64) }
+
+    fn actions(m: Self, _s: u64, mut out: Vec<EdgeAct>) {
+        let p: u8 = 0u8
+        while p < 6u8 {
+            out.push(EdgeAct.Add(p))
+            p += 1u8
+        }
+        if m.bug == Link4Bug.SelfLoop {
+            let n: u8 = 0u8
+            while n < 4u8 {
+                out.push(EdgeAct.Add(6u8 + n))
+                n += 1u8
+            }
+        }
+    }
+
+    fn step(m: Self, s: u64, a: EdgeAct) -> Option<u64> {
+        let p = match a {
+            EdgeAct.Add(p) => p,
+        }
+        if p >= 6u8 {
+            if m.bug == Link4Bug.SelfLoop && p < 10u8 {
+                let bit = 1u64 << (6u64 + (p - 6u8).to_u64())
+                if (s & bit) != 0u64 { return Option.None }
+                return Option.Some(s | bit)
+            }
+            return Option.None
+        }
+        let bit = 1u64 << p.to_u64()
+        if (s & bit) != 0u64 { return Option.None }
+        let a_node = link4_a(p)
+        let b_node = link4_b(p)
+        let blocked = match m.bug {
+            Link4Bug.DropGuard => false,
+            Link4Bug.HalfGuard => link4_deg(s, a_node) >= m.cap,
+            Link4Bug.None => link4_deg(s, a_node) >= m.cap || link4_deg(s, b_node) >= m.cap,
+            Link4Bug.SelfLoop => link4_deg(s, a_node) >= m.cap || link4_deg(s, b_node) >= m.cap,
+        }
+        if blocked { return Option.None }
+        Option.Some(s | bit)
+    }
+
+    fn check(m: Self, s: u64, mut broken: Vec<verify.FailureId>) {
+        let n: u8 = 0u8
+        let sum: u64 = 0u64
+        while n < 4u8 {
+            let d = link4_deg(s, n)
+            sum += d
+            if d > m.cap {
+                broken.push(verify.FailureId.in_suite("links4", "degree", verify.FailureKind.Custom("over_cap")))
+            }
+            n += 1u8
+        }
+        let edges = link4_edges(s)
+        if sum != edges * 2u64 {
+            broken.push(verify.FailureId.in_suite("links4", "linkset", verify.FailureKind.Custom("imbalanced")))
+        }
+        if (s >> 6u64) != 0u64 {
+            broken.push(verify.FailureId.in_suite("links4", "linkset", verify.FailureKind.Custom("invalid_bit")))
+        }
+    }
+}
+
+impl verify.Named<EdgeAct> for Link4Model {
+    fn action_name(_m: Self, a: EdgeAct) -> str {
+        match a {
+            EdgeAct.Add(p) => if p < 6u8 { "add" } else { "self_loop" },
+        }
+    }
+}
+
+test "4-node HNSW link model: cap 2 is exhaustively proved over 41 states" {
+    let sp = verify.spec<Link4Model, u64, EdgeAct>(Link4Model { cap: 2u64, bug: Link4Bug.None })
+    let found = sp.try_explore(.{ name: "hnsw_links4_cap2" })
+    assert found.verdict is verify.Proof.Proved { stats: verify.ProofStats.Graph { states, .. } } && states == 41u64
+}
+
+test "4-node HNSW link model: cap 3 covers all 64 link sets" {
+    let sp = verify.spec<Link4Model, u64, EdgeAct>(Link4Model { cap: 3u64, bug: Link4Bug.None })
+    let found = sp.try_explore(.{ name: "hnsw_links4_cap3" })
+    assert found.verdict is verify.Proof.Proved { stats: verify.ProofStats.Graph { states, .. } } && states == 64u64
+}
+
+test "4-node mutation gate: dropping the degree guard is caught" {
+    let mutant = verify.spec<Link4Model, u64, EdgeAct>(Link4Model { cap: 2u64, bug: Link4Bug.DropGuard })
+    let found = mutant.try_explore(.{ name: "hnsw_links4_drop_guard" })
+    verify.breaks("drop_degree_guard_4", found.verdict, .{
+        op: .Some("degree"),
+        kind: .Some(verify.FailureKind.Custom("over_cap")),
+    }).assert_caught()
+}
+
+test "4-node mutation gate: a one-sided degree guard is caught" {
+    let mutant = verify.spec<Link4Model, u64, EdgeAct>(Link4Model { cap: 2u64, bug: Link4Bug.HalfGuard })
+    let found = mutant.try_explore(.{ name: "hnsw_links4_half_guard" })
+    verify.breaks("half_degree_guard_4", found.verdict, .{
+        op: .Some("degree"),
+        kind: .Some(verify.FailureKind.Custom("over_cap")),
+    }).assert_caught()
+}
+
+test "4-node mutation gate: a self-loop bit outside the link set is caught" {
+    let mutant = verify.spec<Link4Model, u64, EdgeAct>(Link4Model { cap: 2u64, bug: Link4Bug.SelfLoop })
+    let found = mutant.try_explore(.{ name: "hnsw_links4_self_loop" })
+    verify.breaks("self_loop_4", found.verdict, .{
+        op: .Some("linkset"),
+        kind: .Some(verify.FailureKind.Custom("invalid_bit")),
+    }).assert_caught()
 }

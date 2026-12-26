@@ -1,0 +1,6 @@
+# trabecule SLO gates — flat key = value data, parsed by slo_tests.blood.
+# Evidence and recorded measurements for every gate are mapped in SLO.md.
+min_recall_siftsmall_ef32 = 0.99
+min_recall_sift1m_prefix_ef32 = 0.99
+max_insert_allocations = 1000
+min_verify_model = proved
