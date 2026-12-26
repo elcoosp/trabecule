@@ -1,0 +1,76 @@
+/// Differential benchmark sweep for `bench/differential.md`: builds the same seeded SplitMix64
+/// corpus `bench/run.blood` and `bench/export/main.blood` use (n=2000, dim=32, nq=100) and prints
+/// one `obs.BuildRow` / `obs.SearchRow` JSON line per ef for m=16, ef_construction 100 and 200.
+/// Run from the package root:
+///   blood test bench/differential.blood.example -k differential --show-output
+namespace trabecule
+
+@overflow(wrap)
+priv fn diff_mix(x: u64) -> u64 {
+    let a = (x ^ (x >> 30u64)) * 0xbf58476d1ce4e5b9u64
+    let b = (a ^ (a >> 27u64)) * 0x94d049bb133111ebu64
+    b ^ (b >> 31u64)
+}
+
+@overflow(wrap)
+priv fn diff_vec(seed: u64, dim: u64) -> Vec<f32> {
+    let v = Vec.with_capacity(dim)
+    let st = seed
+    for _ in 0..dim {
+        st = st + 0x9e3779b97f4a7c15u64
+        let z = diff_mix(st)
+        v.push((z >> 40u64).to_f32() / 16777216.0f32)
+    }
+    v
+}
+
+priv fn sweep(efc: u64) needs { std.sys.Clock } fails { HnswError } {
+    let n: u64 = 2000u64
+    let dim: u64 = 32u64
+    let k: u64 = 10u64
+    let nq: u64 = 100u64
+    let idx = Hnsw.new(Config {
+        dim: dim,
+        metric: .L2,
+        m: 16u64,
+        ef_construction: efc,
+        seed: 42u64,
+    })?
+    let tbuild = std.time.Timer.start()
+    for i in 0..n {
+        let v = diff_vec(i + 1u64, dim)
+        idx.insert(i, v.view_of())?
+    }
+    let build_ms = tbuild.elapsed_ns() / 1000000u64
+    let inv = idx.validate()
+    dbg(BuildRow {
+        n: n,
+        dim: dim,
+        m: 16u64,
+        ef_construction: efc,
+        build_ms: build_ms,
+        unreachable: inv.unreachable,
+    }.json())
+    let efs: [u64; 8] = [16u64, 20u64, 24u64, 32u64, 40u64, 48u64, 64u64, 96u64]
+    for e in efs {
+        let total: f64 = 0.0f64
+        let total_ns: u64 = 0u64
+        for q in 0..nq {
+            let qv = diff_vec(900000u64 + q, dim)
+            let t = std.time.Timer.start()
+            let got = idx.search(qv.view_of(), k, e)?
+            total_ns += t.elapsed_ns()
+            let want = idx.brute_force(qv.view_of(), k)?
+            total += recall_at(got.view_of(), want.view_of())
+        }
+        let recall = total / nq.to_f64()
+        let qps = if total_ns == 0u64 { 0.0f64 } else { nq.to_f64() * 1000000000.0f64 / total_ns.to_f64() }
+        dbg(SearchRow { n: n, dim: dim, k: k, ef: e, recall_at_k: recall, qps: qps }.json())
+    }
+}
+
+test "differential" {
+    provide { std.sys.Clock.Live } {
+        sweep(100u64)?
+    }
+}
