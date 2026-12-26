@@ -1,0 +1,217 @@
+/// Sharded HNSW correctness: recall, determinism, single-shard equivalence, config refusals,
+/// id coverage, and a measured build/QPS ledger.
+namespace trabecule
+
+@overflow(wrap)
+priv fn shard_vec(seed: u64, dim: u64) -> Vec<f32> {
+    let v = Vec.with_capacity(dim)
+    let s = seed * 6364136223846793005u64 + 1442695040888963407u64
+    for _ in 0..dim {
+        s = s * 6364136223846793005u64 + 1442695040888963407u64
+        v.push((s >> 40u64).to_f32() / 16777216.0f32)
+    }
+    v
+}
+
+priv fn shard_dataset(n: u64, dim: u64) -> (Vec<f32>, Vec<u64>) {
+    let data = Vec.with_capacity(n * dim)
+    let ids = Vec.with_capacity(n)
+    for i in 0..n {
+        let v = shard_vec(i + 1u64, dim)
+        for x in v { data.push(x) }
+        ids.push(i)
+    }
+    (data, ids)
+}
+
+priv fn shard_hit_before(a: Hit, b: Hit) -> bool {
+    if a.score < b.score { return true }
+    if a.score > b.score { return false }
+    a.id < b.id
+}
+
+/// Exact L2 top-`k` over the corpus, sorted ascending (score, id) — the recall oracle.
+priv fn shard_topk(data: [f32], ids: [u64], dim: u64, q: [f32], k: u64) -> Vec<Hit> {
+    let all = Vec.with_capacity(ids.len())
+    for i in 0..ids.len() {
+        let base = i * dim
+        let d = l2_sq_simd(q, data[base..base + dim])
+        all.push(Hit { id: ids[i], score: d })
+    }
+    let n = all.len()
+    let a: u64 = 1u64
+    while a < n {
+        let key = all[a]
+        let b = a
+        while b > 0u64 && shard_hit_before(key, all[b - 1u64]) {
+            all[b] = all[b - 1u64]
+            b -= 1u64
+        }
+        all[b] = key
+        a += 1u64
+    }
+    let out = Vec.with_capacity(k)
+    let take = if k < n { k } else { n }
+    for i in 0..take { out.push(all[i]) }
+    out
+}
+
+test "shard recall@10 is at least 0.9 on 300 x 16 vectors with 4 shards" {
+    let dim: u64 = 16u64
+    let n: u64 = 300u64
+    let (data, ids) = shard_dataset(n, dim)
+    let cfg = Config { dim: dim, metric: .L2, m: 8u64, ef_construction: 64u64, seed: 7u64 }
+    provide { std.tasks.PoolTasks } {
+        let idx = Sharded.build(data.view_of(), ids.view_of(), cfg, 4u64)?
+        assert idx.nshards() == 4u64
+        assert idx.len() == n
+        assert idx.dim() == dim
+        let total: f64 = 0.0f64
+        let nq: u64 = 20u64
+        for qi in 0..nq {
+            let qv = shard_vec(9000u64 + qi, dim)
+            let got = idx.search(qv.view_of(), 10u64, 64u64)?
+            let want = shard_topk(data.view_of(), ids.view_of(), dim, qv.view_of(), 10u64)
+            assert got.len() == 10u64
+            total += recall_at(got.view_of(), want.view_of())
+        }
+        assert total / nq.to_f64() >= 0.9f64
+    }
+}
+
+test "shard build is deterministic for a fixed seed" {
+    let dim: u64 = 16u64
+    let n: u64 = 160u64
+    let (data, ids) = shard_dataset(n, dim)
+    let cfg = Config { dim: dim, metric: .L2, m: 8u64, ef_construction: 48u64, seed: 19u64 }
+    provide { std.tasks.PoolTasks } {
+        let a = Sharded.build(data.view_of(), ids.view_of(), cfg, 4u64)?
+        let b = Sharded.build(data.view_of(), ids.view_of(), cfg, 4u64)?
+        assert a.len() == b.len()
+        for qi in 0..8u64 {
+            let qv = shard_vec(500u64 + qi, dim)
+            let ha = a.search(qv.view_of(), 10u64, 32u64)?
+            let hb = b.search(qv.view_of(), 10u64, 32u64)?
+            assert ha.len() == hb.len()
+            for i in 0..ha.len() {
+                assert ha[i].id == hb[i].id
+                assert ha[i].score == hb[i].score
+            }
+        }
+    }
+}
+
+test "shard with nshards 1 matches a plain Hnsw build" {
+    let dim: u64 = 16u64
+    let n: u64 = 140u64
+    let (data, ids) = shard_dataset(n, dim)
+    let cfg = Config { dim: dim, metric: .L2, m: 8u64, ef_construction: 48u64, seed: 23u64 }
+    provide { std.tasks.PoolTasks } {
+        let plain = Hnsw.new(cfg)?
+        for i in 0..n {
+            let base = i * dim
+            plain.insert(ids[i], data[base..base + dim])?
+        }
+        let idx = Sharded.build(data.view_of(), ids.view_of(), cfg, 1u64)?
+        assert idx.nshards() == 1u64
+        assert idx.len() == n
+        for qi in 0..10u64 {
+            let qv = shard_vec(700u64 + qi, dim)
+            let ha = idx.search(qv.view_of(), 10u64, 32u64)?
+            let hb = plain.search(qv.view_of(), 10u64, 32u64)?
+            assert ha.len() == hb.len()
+            for i in 0..ha.len() {
+                assert ha[i].id == hb[i].id
+                let diff = ha[i].score - hb[i].score
+                let mag = if diff < 0.0f32 { -diff } else { diff }
+                assert mag <= 0.00001f32
+            }
+        }
+    }
+}
+
+test "shard refuses nshards 0 and nshards greater than n" {
+    let dim: u64 = 8u64
+    let n: u64 = 40u64
+    let (data, ids) = shard_dataset(n, dim)
+    let cfg = Config { dim: dim, metric: .L2, m: 4u64, ef_construction: 16u64, seed: 5u64 }
+    provide { std.tasks.PoolTasks } {
+        assert (try Sharded.build(data.view_of(), ids.view_of(), cfg, 0u64)).is_err()
+        assert (try Sharded.build(data.view_of(), ids.view_of(), cfg, n + 1u64)).is_err()
+        let ok = Sharded.build(data.view_of(), ids.view_of(), cfg, n)?
+        assert ok.len() == n
+    }
+}
+
+test "shard keeps every id exactly once across shards" {
+    let dim: u64 = 8u64
+    let n: u64 = 120u64
+    let (data, ids) = shard_dataset(n, dim)
+    let cfg = Config { dim: dim, metric: .L2, m: 8u64, ef_construction: 32u64, seed: 11u64 }
+    provide { std.tasks.PoolTasks } {
+        let idx = Sharded.build(data.view_of(), ids.view_of(), cfg, 3u64)?
+        assert idx.len() == n
+        let qv = shard_vec(1234u64, dim)
+        let all = idx.search(qv.view_of(), n, n)?
+        assert all.len() == n
+        let seen = Vec.filled(n, 0u8)
+        for i in 0..all.len() {
+            let id = all[i].id
+            assert id < n
+            assert seen[id] == 0u8
+            seen[id] = 1u8
+            if i > 0u64 {
+                assert all[i - 1u64].score <= all[i].score
+            }
+        }
+        for v in seen { assert v == 1u8 }
+    }
+}
+
+test "shard bench build and query QPS for nshards 1 2 4" {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Live } {
+        let dim: u64 = 16u64
+        let n: u64 = 800u64
+        let k: u64 = 10u64
+        let ef: u64 = 64u64
+        let nq: u64 = 128u64
+        let (data, ids) = shard_dataset(n, dim)
+        let cfg = Config { dim: dim, metric: .L2, m: 16u64, ef_construction: 100u64, seed: 42u64 }
+        let qs: Vec<Vec<f32>> = Vec.with_capacity(nq)
+        let truths: Vec<Vec<Hit>> = Vec.with_capacity(nq)
+        for qi in 0..nq {
+            let qv = shard_vec(900000u64 + qi, dim)
+            truths.push(shard_topk(data.view_of(), ids.view_of(), dim, qv.view_of(), k))
+            qs.push(qv)
+        }
+        let width = std.tasks.Tasks.width()
+        let counts: [u64; 3] = [1u64, 2u64, 4u64]
+        for ns in counts {
+            let tb = std.time.Timer.start()
+            let idx = Sharded.build(data.view_of(), ids.view_of(), cfg, ns)?
+            let build_ns = tb.elapsed_ns()
+            let ts = std.time.Timer.start()
+            for qi in 0..nq {
+                let got = idx.search(qs[qi].view_of(), k, ef)?
+                assert got.len() > 0u64
+            }
+            let search_ns = ts.elapsed_ns()
+            let total: f64 = 0.0f64
+            for qi in 0..nq {
+                let got = idx.search(qs[qi].view_of(), k, ef)?
+                total += recall_at(got.view_of(), truths[qi].view_of())
+            }
+            let qps = nq.to_f64() * 1000000000.0f64 / search_ns.to_f64()
+            dbg(std.text.join([
+                "{\"kind\":\"shard\",\"nshards\":", std.text.show(ns),
+                ",\"n\":", std.text.show(n),
+                ",\"dim\":", std.text.show(dim),
+                ",\"width\":", std.text.show(width),
+                ",\"build_ms\":", std.text.show(build_ns / 1000000u64),
+                ",\"search_ns\":", std.text.show(search_ns),
+                ",\"qps\":", std.text.show(qps),
+                ",\"recall_at_10\":", std.text.show(total / nq.to_f64()), "}",
+            ], ""))
+        }
+    }
+}
