@@ -1,0 +1,137 @@
+/// `trabecule` sharded HNSW: rows split across `nshards` independent `Hnsw` indexes, each built
+/// on its own worker through `std.tasks.Tasks` (one derived seed per shard), and each query
+/// searches every shard in parallel before merging and deduping the top-`k`.
+namespace trabecule
+
+/// One shard's index plus the query scratch its worker writes into. The scratch lives beside the
+/// index so parallel search needs no mutable outer capture: `par_for_chunks_mut` hands each worker
+/// a disjoint `mut` shard.
+priv struct ShardSlot {
+    priv hnsw: Hnsw
+    priv out: Vec<Hit>
+    priv err: u8
+}
+
+/// A sharded index: `nshards` `Hnsw` graphs over disjoint row ranges of the same corpus.
+pub struct Sharded {
+    priv shards: Vec<ShardSlot>
+    priv nshards: u64
+    priv dim: u64
+}
+
+/// Per-shard seed derivation: shard 0 keeps `cfg.seed` so `nshards == 1` matches a plain `Hnsw`.
+@overflow(wrap)
+priv fn shard_seed(seed: u64, s: u64) -> u64 {
+    seed + s * 0x9e3779b97f4a7c15u64
+}
+
+/// Builds shard `s` over the contiguous row range `[lo, hi)` of the corpus.
+priv fn build_shard(data: [f32], ids: [u64], cfg: Config, rows: u64, nshards: u64, s: u64) -> Hnsw fails { HnswError } {
+    let lo = s * rows / nshards
+    let hi = (s + 1u64) * rows / nshards
+    let scfg = Config {
+        dim: cfg.dim,
+        metric: cfg.metric,
+        m: cfg.m,
+        ef_construction: cfg.ef_construction,
+        seed: shard_seed(cfg.seed, s),
+    }
+    let h = Hnsw.new(scfg)?
+    for i in lo..hi {
+        let base = i * cfg.dim
+        h.insert(ids[i], data[base..base + cfg.dim])?
+    }
+    h
+}
+
+/// Splits `data`/`ids` into `nshards` row ranges, builds every shard's `Hnsw` in parallel with
+/// `std.tasks.Tasks` (sequentially when `nshards == 1`), and wraps them in one `Sharded` index.
+pub fn Sharded.build(data: [f32], ids: [u64], cfg: Config, nshards: u64) -> Sharded needs { std.tasks.Tasks } fails { HnswError } {
+    if cfg.dim == 0u64 { fail HnswError.BadConfig }
+    if data.len() % cfg.dim != 0u64 { fail HnswError.DimMismatch { expected: cfg.dim, actual: data.len() } }
+    let rows = data.len() / cfg.dim
+    if ids.len() != rows { fail HnswError.DimMismatch { expected: rows, actual: ids.len() } }
+    if nshards == 0u64 || nshards > rows { fail HnswError.BadConfig }
+    let shards: Vec<ShardSlot> = Vec.with_capacity(nshards)
+    if nshards == 1u64 {
+        let h = build_shard(data, ids, cfg, rows, nshards, 0u64)?
+        shards.push(ShardSlot { hnsw: h, out: Vec.with_capacity(16u64), err: 0u8 })
+        return Sharded { shards: shards, nshards: nshards, dim: cfg.dim }
+    }
+    let which = Vec.with_capacity(nshards)
+    for s in 0..nshards { which.push(s) }
+    let results = std.tasks.par_map(which.view_of(), { s: u64 => try build_shard(data, ids, cfg, rows, nshards, s) })
+    Vec.drain_with<Result<Hnsw, HnswError>>(move results) { move r =>
+        match r {
+            .Ok(h) => shards.push(ShardSlot { hnsw: h, out: Vec.with_capacity(16u64), err: 0u8 }),
+            .Err(e) => fail e,
+        }
+    }
+    Sharded { shards: shards, nshards: nshards, dim: cfg.dim }
+}
+
+pub fn Sharded.len(s: Sharded) -> u64 {
+    let n: u64 = 0u64
+    for sh in s.shards { n += sh.hnsw.len() }
+    n
+}
+
+pub fn Sharded.nshards(s: Sharded) -> u64 {
+    s.nshards
+}
+
+pub fn Sharded.dim(s: Sharded) -> u64 {
+    s.dim
+}
+
+/// Whether hit `a` ranks before hit `b`: lower score first, then lower id for stable ties.
+priv fn hit_before(a: Hit, b: Hit) -> bool {
+    if a.score < b.score { return true }
+    if a.score > b.score { return false }
+    a.id < b.id
+}
+
+/// Searches every shard concurrently, merges their hits, dedupes ids (keeping the lowest score)
+/// and leaves the top-`k` in ascending score order in `out`.
+pub fn Sharded.search_into(mut s: Sharded, query: [f32], k: u64, ef: u64, mut out: Vec<Hit>) needs { std.tasks.Tasks } fails { HnswError } {
+    out.clear()
+    if query.len() != s.dim { fail HnswError.DimMismatch { expected: s.dim, actual: query.len() } }
+    if k == 0u64 || s.nshards == 0u64 { return }
+    std.tasks.par_for_chunks_mut<ShardSlot>(mut s.shards.view_of_mut(), 1u64, { _i: u64, mut part: [ShardSlot] => {
+        for sh in mut part {
+            let hits: Vec<Hit> = std.mem.replace<Vec<Hit>>(mut sh.out, Vec.new())
+            let r = try sh.hnsw.search_into(query, k, ef, mut hits)
+            sh.out = hits
+            sh.err = if r.is_ok() { 0u8 } else { 1u8 }
+        }
+    } })
+    let all = Vec.with_capacity(s.nshards * k)
+    for sh in s.shards {
+        if sh.err != 0u8 { fail HnswError.Blas }
+        for h in sh.out { all.push(h) }
+    }
+    let n = all.len()
+    let a: u64 = 1u64
+    while a < n {
+        let key = all[a]
+        let b = a
+        while b > 0u64 && hit_before(key, all[b - 1u64]) {
+            all[b] = all[b - 1u64]
+            b -= 1u64
+        }
+        all[b] = key
+        a += 1u64
+    }
+    for h in all {
+        if out.len() >= k { break }
+        let present: bool = for o in out { if o.id == h.id { break true } } else { false }
+        if !present { out.push(h) }
+    }
+}
+
+/// Top-`k` hits from a parallel search of every shard, ascending by score and deduped by id.
+pub fn Sharded.search(mut s: Sharded, query: [f32], k: u64, ef: u64) -> Vec<Hit> needs { std.tasks.Tasks } fails { HnswError } {
+    let hits = Vec.with_capacity(k)
+    s.search_into(query, k, ef, mut hits)?
+    hits
+}
