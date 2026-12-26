@@ -54,6 +54,12 @@ milestones:
     gate: "obs ledger + bench entry + CI matrix done; SIFT1M and differential open"
     evidence: "obs_tests 6 pass; bench/run.blood produces ledger lines; .github/workflows/ci.yml added (first run not yet observed); SIFT1M not measured"
     agent_days: 3
+  - id: W8
+    title: SIMD kernel, sharding, OPQ-pca, SIFT1M prefix, cross-host goldens, CI observed
+    status: done
+    gate: "SIMD default kernel faster at equal recall; sharded build; goldens identical on Linux; CI green"
+    evidence: "bench/qps.md (3.3x build, 2.3-6.5x QPS); bench/shard.md (4.2x); bench/opq.md; goldens 4/4 macOS + Linux; bench/ci.md run 51877375234 success"
+    agent_days: 4
 ---
 
 # trabecule — Roadmap v1.0.0
@@ -73,7 +79,8 @@ not met yet), **todo** (not started). Nothing is marked done without evidence in
 | G4 | memory/vector /4 at recall >= 0.98; PQ; IVFPQ | met (SQ8 4x; PQ 8 B/vector; IVFPQ 9/9 pq tests; OPQ open) |
 | G5 | filtered recall, ColBERT MaxSim | met (filtered recall@5 1.0, MaxSim hand-checked) |
 | G6 | snapshot byte-identity; wasm search <= size budget | met (30 KB probe; 59.5 KB browser demo; headless Chrome renders hits) |
-| G7 | recall@10 >= 0.99 SIFT; differential vs hnswlib/USearch; QPS>=target | partial: siftsmall 1.000 at ef 32; differential published (0.991 @ 2.2k vs 48k QPS); SIFT1M + QPS parity open |
+| G7 | recall@10 >= 0.99 SIFT; differential vs hnswlib/USearch; QPS>=target | partial: siftsmall 1.000 at ef 32; SIFT1M prefix 0.9925 at ef 32; differential published (0.991 @ 2.6k vs 48k QPS); full SIFT1M + QPS parity open |
+| G8 | SIMD kernel default, sharded build, OPQ-pca, cross-host goldens, CI green | met |
 
 ## W0 — Skeleton and ratchet (2 agent-days) — done
 

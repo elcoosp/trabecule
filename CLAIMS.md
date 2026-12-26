@@ -35,19 +35,24 @@ Every claim names its evidence. Anything without a measured evidence line is lis
 | Insert-path allocations dropped 60.7x (54.3k -> 895) and heap 9.1x (8.3 MiB -> 915 KiB) with a byte-identical graph (`content_hash` unchanged) | `bench/perf.md`, `blood profile trabecule.main --alloc` | native |
 | Browser demo: 59,553-byte wasm32-wasip1 binary embedded in one HTML page; Node glue and headless Chrome both run the HNSW search and render the hits | `web/README.md`, `web/verify.mjs` output, Playwright chrome-headless-shell DOM dump | wasm32-wasip1 |
 | fvecs / ivecs loaders validate headers and refuse truncated or ragged records | `datasets_tests.blood` (3 tests) | native |
+| Comptime SIMD kernel (default) vs the `.Blas` kernel on the differential corpus: build 34,530 -> 10,465 ms (3.3x), QPS 2.3x-6.5x at equal recall (0.991 @ 2,597 QPS at ef 40) | `bench/qps.md` (paired, same tree and load) | native, macOS arm64 |
+| Sharded parallel build: 800 x 16 on 10 cores, 4 shards 2,084 ms vs 1 shard 8,773 ms (4.2x) | `bench/shard.md` | native, `PoolTasks` |
+| SIFT1M prefix (first 20,000 base vectors, 200 queries vs exact prefix brute force): recall@10 0.965 / 0.9925 / 0.9985 / 1.000 at ef 16/32/64/128; build 869.9 s | `bench/sift1m.md` (SIFT1M from ftp.irisa.fr, sha256 recorded) | native, macOS arm64 |
+| OPQ-pca: Jacobi eigendecomposition, rotation orthogonality <= 1.2e-7; ADC recall@10 0.840 vs Pq 0.860 on i.i.d. uniform 400 x 32 (no gain claimed on isotropic data) | `bench/opq.md`, `pq_tests.blood` (13 tests) | native |
+| Cross-host goldens (distances bits, TRAB snapshot fixture, SQ8/PQ codes, BLAKE3) identical on macOS arm64 and Linux x86_64 (Ubuntu 24.04, Docker, Blood 0.0.23) | `goldens_tests.blood`, `bench/ci.md` | macOS arm64 + Linux x86_64 |
+| CI green on `main` for ubuntu-24.04 and macos-15 | `bench/ci.md` (run 51877375234 success) | GitHub Actions |
 | Tombstoned ids never reappear and the graph stays navigable | `hnsw_tests.blood` | native |
 | The README five-line DX compiles and runs | `hnsw_tests.blood` `dx:` test | native |
 
 ## Open (not measured, not claimed)
 
-- recall@10 on SIFT1M itself (siftsmall 10k is measured; a 1M run is ~50 ms/insert ≈ 14 h here).
-- QPS parity with hnswlib / USearch at equal recall: measured gap ~21x at 0.99 (scalar
-  `blas.Ref` distance vs C++ SIMD); a SIMD/CBLAS distance path is the next lever.
-- OPQ (no orthogonal-transform optimizer in `pkg/kmeans`); IVF-PQ rerank on full precision is
-  exposed but not benchmarked at scale here.
-- Parallel HNSW build (deferred: insert mutates shared graph state; reason in `bench/perf.md`).
-- Cross-host (Linux x86_64) golden byte-identity and the CI workflow's first completed run
-  (runs stayed queued on GitHub Actions; the `pkg fetch` fix is pushed but unobserved).
+- recall@10 on SIFT1M itself (siftsmall 10k and a SIFT1M 20k prefix are measured; 1M at
+  ~43.5 ms/insert is ~12 h single-threaded here).
+- QPS parity with hnswlib / USearch at equal recall: gap ~18x at 0.99 after the SIMD kernel
+  (2,597 vs 48,034 QPS; the measurement host was loaded); a native distance provider or
+  deeper kernel work is the next lever.
+- Full alternating OPQ (OPQ-pca ships; no Procrustes refinement), IVF-PQ rerank at scale.
+- Parallel build inside one index (sharded build is measured: 4.2x on 4 shards).
 - `pkg/verify` proof on a full-size HNSW graph (the model covers the 3-node link rule; the
   full graph is gated by runtime `validate()` plus recall measurements).
 

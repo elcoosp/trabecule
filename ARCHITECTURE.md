@@ -34,7 +34,8 @@ hnsw.blood       Hnsw: flat SoA graph, slot arena for links, greedy + beam searc
 quant.blood      Scalar8: per-dimension affine SQ8 codec + full-precision rerank_l2()
 ivf.blood        Ivf: pkg/kmeans centroids, flat inverted lists, nprobe search
 store.blood      to_bytes / from_bytes / content_hash / save / load (magic TRAB v1, BLAKE3 trailer)
-pq.blood         Pq: product quantization on pkg/kmeans, ADC tables, rerank search
+pq.blood         Pq: product quantization on pkg/kmeans, ADC tables, rerank search; Opq (OPQ-pca); IvfPq
+shard.blood      Sharded: parallel build/query across HNSW shards over std.tasks.Tasks
 filter.blood     Allow predicate bitset, filtered HNSW traversal, RRF fusion, ColBERT MaxSim
 loaders.blood    gguf_matrix (pkg/gguf), arrow_vectors (pkg/arrow), map_bytes/load_mapped (std.ReadMap)
 datasets.blood   fvecs / ivecs readers for SIFT-format corpora (Dataset, IdTable, read_fvecs, read_ivecs)
@@ -195,7 +196,25 @@ byte-for-byte (`store_tests.blood`), and `content_hash` is the address of that p
   lint, test on macOS 15 and Ubuntu 24.04. Runs stayed queued upstream; no completed run has
   been observed yet.
 
-## 11. What is NOT here yet (honest gaps)
+## 11. v0.4.0 additions
+
+- **Comptime kernel choice** (`metric.blood`, `hnsw.blood`): `Kernel { Blas, Simd }`, default
+  `.Simd`. The SIMD kernels use four independent `f32x8` accumulators (32 floats per step) and
+  a single-pass cosine; `.Blas` keeps `distance()` on `blas.Blas`. Measured 3.3x build and
+  2.3x-6.5x QPS at equal recall (`bench/qps.md`).
+- **Sharding** (`shard.blood`): `Sharded.build` splits rows across shards built with
+  `std.tasks.par_map`; `Sharded.search` searches them with `par_for_chunks_mut` and merges
+  top-k. 4 shards built 4.2x faster than one index on 10 cores (`bench/shard.md`).
+- **OPQ-pca** (`Opq` in `pq.blood`): mean-centering, covariance, cyclic Jacobi eigen-solver,
+  rotation `R = V^T`, then `Pq`; orthogonality checked to 1.2e-7; ADC recall 0.840 vs Pq 0.860
+  on i.i.d. uniform data (`bench/opq.md`). Not the full alternating OPQ.
+- **SIFT1M prefix ledger** (`bench/sift1m.md`): first 20k base vectors, 200 queries,
+  exact prefix truth: recall@10 0.9925 at ef 32, 1.000 at ef 128.
+- **Cross-host goldens** (`goldens_tests.blood`, `goldens/README.md`): distance bit patterns,
+  a TRAB snapshot fixture, SQ8/PQ codes and BLAKE3 digests, identical on macOS arm64 and
+  Linux x86_64 (Docker). CI (`bench/ci.md`) is green on `main` for both matrix legs.
+
+## 12. What is NOT here yet (honest gaps)
 
 - SIFT1M recall@10 (siftsmall is measured; ~50 ms/insert here makes 1M a ~14 h build).
 - QPS parity with hnswlib / USearch at equal recall (~21x gap at recall 0.99).
