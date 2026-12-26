@@ -66,6 +66,12 @@ pub struct Hnsw {
     priv sc_id: Vec<u32>
     priv sc_d: Vec<f32>
     priv ord: Vec<u32>
+    priv sel_c: Vec<u32>
+    priv sel_d: Vec<f32>
+    priv sel_u: Vec<u8>
+    priv sel_dis: Vec<u32>
+    priv chosen: Vec<u32>
+    priv kept: Vec<u32>
 }
 
 @overflow(wrap)
@@ -113,6 +119,12 @@ pub fn Hnsw.new(cfg: Config) -> Hnsw fails { HnswError } {
         sc_id: Vec.new(),
         sc_d: Vec.new(),
         ord: Vec.new(),
+        sel_c: Vec.new(),
+        sel_d: Vec.new(),
+        sel_u: Vec.new(),
+        sel_dis: Vec.new(),
+        chosen: Vec.new(),
+        kept: Vec.new(),
     }
 }
 
@@ -195,8 +207,8 @@ priv fn link_push(mut h: Hnsw, node: u32, layer: u64, nb: u32) {
     }
 }
 
-/// Replaces `node`'s list at `layer` with `ids`, recycling the old slots.
-priv fn link_set(mut h: Hnsw, node: u32, layer: u64, ids: [u32]) {
+/// Empties `node`'s list at `layer`, recycling the old slots.
+priv fn link_clear(mut h: Hnsw, node: u32, layer: u64) {
     let s = h.head(node, layer)
     while s != NONE {
         let nx = h.slot_next[s.to_u64()]
@@ -209,16 +221,25 @@ priv fn link_set(mut h: Hnsw, node: u32, layer: u64, ids: [u32]) {
         let base = h.up_base[node.to_u64()]
         h.up_heads[(base.to_u64() + layer - 1u64)] = NONE
     }
-    for i in ids { link_push(mut h, node, layer, i) }
 }
 
-/// Copies `node`'s neighbour ids at `layer` into `out`.
-priv fn link_copy(h: Hnsw, node: u32, layer: u64, mut out: Vec<u32>) {
-    out.clear()
-    let s = h.head(node, layer)
-    while s != NONE {
-        out.push(h.slot_to[s.to_u64()])
-        s = h.slot_next[s.to_u64()]
+/// Replaces `node`'s list at `layer` with the ids in scratch `chosen`.
+priv fn link_set_chosen(mut h: Hnsw, node: u32, layer: u64) {
+    link_clear(mut h, node, layer)
+    let k = h.chosen.len()
+    for i in 0..k {
+        let nb = h.chosen[i]
+        link_push(mut h, node, layer, nb)
+    }
+}
+
+/// Replaces `node`'s list at `layer` with the ids in scratch `kept`.
+priv fn link_set_kept(mut h: Hnsw, node: u32, layer: u64) {
+    link_clear(mut h, node, layer)
+    let k = h.kept.len()
+    for i in 0..k {
+        let nb = h.kept[i]
+        link_push(mut h, node, layer, nb)
     }
 }
 
@@ -247,6 +268,15 @@ priv fn dist_node(h: Hnsw, q: [f32], node: u32) -> f32 needs { blas.Blas } fails
     let base = node.to_u64() * h.dim
     let row = h.vectors.view_of()[base..base + h.dim]
     distance(h.metric, q, row) catch { _ => fail HnswError.Blas }
+}
+
+/// Distance between the stored vectors of two nodes, on `blas.Blas`.
+priv fn dist_pair(h: Hnsw, a: u32, b: u32) -> f32 needs { blas.Blas } fails { HnswError } {
+    let ab = a.to_u64() * h.dim
+    let bb = b.to_u64() * h.dim
+    let ra = h.vectors.view_of()[ab..ab + h.dim]
+    let rb = h.vectors.view_of()[bb..bb + h.dim]
+    distance(h.metric, ra, rb) catch { _ => fail HnswError.Blas }
 }
 
 /// Bumps the visit stamp and zeroes it after `u32.MAX` uses.
@@ -278,48 +308,55 @@ priv fn draw_level(mut h: Hnsw) -> u64 {
 
 /// The hnswlib neighbour-selection heuristic: keep a candidate only when no already selected
 /// neighbour is closer to it than the base is, then backfill from the rejected tail.
-/// Writes the chosen ids into `out` (cleared first).
-priv fn select_heuristic(h: Hnsw, base: [f32], cand: [u32], max: u64, mut out: Vec<u32>) needs { blas.Blas } fails { HnswError } {
-    out.clear()
-    let k = cand.len()
+/// Reads `base_node`'s stored vector as the base and the candidates from scratch `sel_c`;
+/// `cached` says `sel_d` already holds the base-to-candidate distances (the insert path reuses
+/// the beam's `rh_d`), otherwise they are computed. Writes the chosen ids into scratch `kept`
+/// (cleared first). All working buffers are scratch on the index, so a call allocates nothing
+/// once they are warm.
+priv fn select_heuristic(mut h: Hnsw, base_node: u32, max: u64, cached: bool) needs { blas.Blas } fails { HnswError } {
+    h.kept.clear()
+    let k = h.sel_c.len()
     if k == 0u64 { return }
-    let ds = Vec.with_capacity(k)
-    for i in 0..k { ds.push(dist_node(h, base, cand[i])?) }
-    let used = Vec.filled(k, 0u8)
-    let discard = Vec.with_capacity(k)
+    if !cached {
+        h.sel_d.clear()
+        for i in 0..k {
+            let c = h.sel_c[i]
+            let d = dist_pair(h, base_node, c) catch { _ => fail HnswError.Blas }
+            h.sel_d.push(d)
+        }
+    }
+    h.sel_u.clear()
+    for _ in 0..k { h.sel_u.push(0u8) }
+    h.sel_dis.clear()
     let step: u64 = 0
     while step < k {
         let best: u64 = k
         for i in 0..k {
-            if used[i] == 0u8 {
-                if best == k { best = i } else if ds[i] < ds[best] { best = i }
+            if h.sel_u[i] == 0u8 {
+                if best == k { best = i } else if h.sel_d[i] < h.sel_d[best] { best = i }
             }
         }
-        used[best] = 1u8
-        let c = cand[best]
-        let dc = ds[best]
+        h.sel_u[best] = 1u8
+        let c = h.sel_c[best]
+        let dc = h.sel_d[best]
         let good = true
-        for r in 0..out.len() {
-            let chosen = out[r]
-            let base_r = chosen.to_u64() * h.dim
-            let row_r = h.vectors.view_of()[base_r..base_r + h.dim]
-            let base_c = c.to_u64() * h.dim
-            let row_c = h.vectors.view_of()[base_c..base_c + h.dim]
-            let d_er = distance(h.metric, row_c, row_r) catch { _ => fail HnswError.Blas }
+        for r in 0..h.kept.len() {
+            let chosen_id = h.kept[r]
+            let d_er = dist_pair(h, c, chosen_id) catch { _ => fail HnswError.Blas }
             if d_er < dc { good = false }
             if !good { break }
         }
         if good {
-            out.push(c)
-            if out.len() >= max { return }
+            h.kept.push(c)
+            if h.kept.len() >= max { return }
         } else {
-            discard.push(c)
+            h.sel_dis.push(c)
         }
         step += 1u64
     }
     let j: u64 = 0
-    while out.len() < max && j < discard.len() {
-        out.push(discard[j])
+    while h.kept.len() < max && j < h.sel_dis.len() {
+        h.kept.push(h.sel_dis[j])
         j += 1u64
     }
 }
@@ -515,34 +552,33 @@ pub fn Hnsw.insert(mut h: Hnsw, id: u64, v: [f32]) -> u64 fails { HnswError } {
         loop (l: u64 = top) {
             search_layer(mut h, v, cur, cur_d, h.ef_construction, l) catch { _ => fail HnswError.Blas }
             let cand_n = h.rh_id.len()
-            let cands = Vec.with_capacity(cand_n)
-            for i in 0..cand_n { cands.push(h.rh_id[i]) }
+            h.sel_c.clear()
+            h.sel_d.clear()
+            for i in 0..cand_n { h.sel_c.push(h.rh_id[i]) }
+            for i in 0..cand_n { h.sel_d.push(h.rh_d[i]) }
             let cap = if l == 0u64 { h.max_m0 } else { h.m }
-            let chosen = Vec.with_capacity(cap)
-            select_heuristic(h, v, cands.view_of(), cap, mut chosen) catch { _ => fail HnswError.Blas }
-            let chosen_slice = chosen.view_of()
-            link_set(mut h, n, l, chosen_slice)
+            select_heuristic(mut h, n, cap, true) catch { _ => fail HnswError.Blas }
+            h.chosen.clear()
+            for i in 0..h.kept.len() { h.chosen.push(h.kept[i]) }
+            link_set_chosen(mut h, n, l)
             let ci: u64 = 0
-            while ci < chosen.len() {
-                let nb = chosen[ci]
+            while ci < h.chosen.len() {
+                let nb = h.chosen[ci]
                 if !link_has(h, nb, l, n) {
                     link_push(mut h, nb, l, n)
                     let deg = h.degree(nb, l)
                     if deg > cap {
-                        let list = Vec.with_capacity(deg)
-                        link_copy(h, nb, l, mut list)
-                        let base_buf: Vec<f32> = Vec.with_capacity(h.dim)
-                        let b0 = nb.to_u64() * h.dim
-                        for k in 0..h.dim { base_buf.push(h.vectors[b0 + k]) }
-                        let kept = Vec.with_capacity(cap)
-                        select_heuristic(h, base_buf.view_of(), list.view_of(), cap, mut kept) catch { _ => fail HnswError.Blas }
-                        link_set(mut h, nb, l, kept.view_of())
+                        load_list(mut h, nb, l)
+                        h.sel_c.clear()
+                        for i in 0..h.sc_id.len() { h.sel_c.push(h.sc_id[i]) }
+                        select_heuristic(mut h, nb, cap, false) catch { _ => fail HnswError.Blas }
+                        link_set_kept(mut h, nb, l)
                     }
                 }
                 ci += 1u64
             }
             if l == 0u64 { break }
-            cur = chosen[0]
+            cur = h.chosen[0]
             cur_d = dist_node(h, v, cur) catch { _ => fail HnswError.Blas }
             continue(l - 1u64)
         }
