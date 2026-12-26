@@ -3,9 +3,11 @@
 /// `2^nbits` centroids, and every row is stored as one `u8` code per subspace (16x smaller than
 /// `f32` for dim 32 / 8 subspaces). Asymmetric distance computation builds one table of squared
 /// L2 distances from the query to every centroid, then sums the codes' table entries.
-/// OPQ (a learned rotation before PQ) is not implemented here: it needs an orthogonal-transform
-/// optimiser that `pkg/kmeans` does not provide, so PQ operates on the subspaces as given.
-/// The same holds for [[IvfPq]]: see the OPQ note at the end of this file.
+/// [[Opq]] adds a learned orthogonal rotation before PQ (OPQ-pca): per-dimension mean centering
+/// plus the eigenvectors of the centered data's covariance (cyclic Jacobi eigen-solver) rotate
+/// rows so variance is concentrated in leading coordinates before the PQ codebooks are fitted.
+/// This is the PCA-rotation variant of OPQ, not the full alternating Procrustes optimization;
+/// see `bench/opq.md`.
 namespace trabecule
 
 /// Why a product-quantization call was refused.
@@ -468,8 +470,229 @@ pub fn IvfPq.search_rerank(x: IvfPq, data: [f32], query: [f32], k: u64, nprobe: 
     hits
 }
 
-// OPQ status: NOT implemented. A learned rotation (optimized product quantization) needs an
-// alternating optimiser over an eigenvalue/SVD step (orthogonal Procrustes) and a vector
-// assignment step; neither `pkg/kmeans` nor `std` provides a linear-algebra optimizer, and
-// `std.simd` only offers vector arithmetic. A seeded random Householder rotation is not a
-// learned OPQ transform, so none is exposed here; PQ/IVF-PQ quantize the subspaces as given.
+/// OPQ-pca: optimized product quantization with a PCA rotation learned from the data.
+///
+/// Fitting computes the mean `m`, the covariance `C` of the centered rows `x - m`, and a cyclic
+/// Jacobi eigendecomposition `C = V diag(lambda) V^T`. The rotation is `R = V^T` with rows
+/// ordered by descending eigenvalue, so the rotated vector is `y = R (x - m)` and `R R^T = I`.
+/// A `[[Pq]]` is fitted on the rotated rows; queries use the same `R (q - m)` transform, so
+/// approximate distances are invariant under the orthogonal map. This is the PCA-rotation
+/// variant (`OPQ-pca`), not the full alternating PQ-assignment / Procrustes OPQ.
+/// Product quantizer with a learned PCA rotation. `rot` is `dim * dim` row-major `R`,
+/// `mean` is the `dim`-wide centering vector.
+pub struct Opq {
+    priv dim: u64
+    priv rows: u64
+    priv subspaces: u64
+    priv nbits: u64
+    priv mean: Vec<f32>
+    priv rot: Vec<f32>
+    priv pq: Pq
+}
+
+/// Cyclic Jacobi eigendecomposition of the symmetric `n x n` matrix `a` (row-major f64).
+/// On return `a` is diagonal (eigenvalues) and the columns of `v` are the eigenvectors.
+priv fn jacobi_symmetric(mut a: Vec<f64>, n: u64, mut v: Vec<f64>) {
+    for p in 0..n {
+        for q in 0..n {
+            v[p * n + q] = if p == q { 1.0f64 } else { 0.0f64 }
+        }
+    }
+    for _sweep in 0..32u64 {
+        let off: f64 = 0.0f64
+        for p in 0..n {
+            for q in p + 1u64..n {
+                off += a[p * n + q] * a[p * n + q]
+            }
+        }
+        if off <= 1.0e-24f64 { break }
+        for p in 0..n {
+            for q in p + 1u64..n {
+                let apq = a[p * n + q]
+                if apq == 0.0f64 { continue }
+                let app = a[p * n + p]
+                let aqq = a[q * n + q]
+                let tau = (aqq - app) / (2.0f64 * apq)
+                let t = if tau >= 0.0f64 {
+                    1.0f64 / (tau + (1.0f64 + tau * tau).sqrt())
+                } else {
+                    -1.0f64 / (-tau + (1.0f64 + tau * tau).sqrt())
+                }
+                let c = 1.0f64 / (1.0f64 + t * t).sqrt()
+                let s = t * c
+                a[p * n + p] = app - t * apq
+                a[q * n + q] = aqq + t * apq
+                a[p * n + q] = 0.0f64
+                a[q * n + p] = 0.0f64
+                for r in 0..n {
+                    if r != p && r != q {
+                        let arp = a[r * n + p]
+                        let arq = a[r * n + q]
+                        let nrp = c * arp - s * arq
+                        let nrq = s * arp + c * arq
+                        a[r * n + p] = nrp
+                        a[p * n + r] = nrp
+                        a[r * n + q] = nrq
+                        a[q * n + r] = nrq
+                    }
+                }
+                for r in 0..n {
+                    let vrp = v[r * n + p]
+                    let vrq = v[r * n + q]
+                    v[r * n + p] = c * vrp - s * vrq
+                    v[r * n + q] = s * vrp + c * vrq
+                }
+            }
+        }
+    }
+}
+
+/// Applies `out = R (v - mean)` into `out` (cleared first).
+priv fn opq_rotate(rot: [f32], dim: u64, mean: [f32], v: [f32], mut out: Vec<f32>) {
+    out.clear()
+    for i in 0..dim {
+        let base = i * dim
+        let acc: f32 = 0.0f32
+        for j in 0..dim {
+            acc += rot[base + j] * (v[j] - mean[j])
+        }
+        out.push(acc)
+    }
+}
+
+/// Fits OPQ-pca with the default seed `0`.
+pub fn Opq.fit(data: [f32], rows: u64, dim: u64, subspaces: u64, nbits: u64) -> Opq needs { std.tasks.Tasks } fails { PqError } {
+    Opq.fit_seeded(data, rows, dim, subspaces, nbits, 0u64)?
+}
+
+/// Fits the mean and covariance rotation (self-contained cyclic Jacobi eigendecomposition),
+/// rotates every row, and fits `[[Pq]]` on the rotated rows. Deterministic for a fixed `seed`.
+pub fn Opq.fit_seeded(data: [f32], rows: u64, dim: u64, subspaces: u64, nbits: u64, seed: u64) -> Opq needs { std.tasks.Tasks } fails { PqError } {
+    if dim == 0u64 || rows < 2u64 || data.len() != rows * dim {
+        fail PqError.Shape { len: data.len(), dim: dim }
+    }
+    if subspaces == 0u64 || dim % subspaces != 0u64 {
+        fail PqError.BadSubspaces { dim: dim, subspaces: subspaces }
+    }
+    if nbits == 0u64 || nbits > 8u64 { fail PqError.BadNbits { nbits: nbits } }
+    let k = 1u64 << nbits
+    if k > rows { fail PqError.BadK { k: k, rows: rows } }
+    let mean = Vec.with_capacity(dim)
+    for d in 0..dim {
+        let sum: f64 = 0.0f64
+        for r in 0..rows { sum += data[r * dim + d].to_f64() }
+        mean.push((sum / rows.to_f64()).to_f32())
+    }
+    let cov = Vec.filled(dim * dim, 0.0f64)
+    let inv = 1.0f64 / (rows - 1u64).to_f64()
+    for p in 0..dim {
+        for q in p..dim {
+            let acc: f64 = 0.0f64
+            for r in 0..rows {
+                acc += (data[r * dim + p] - mean[p]).to_f64() * (data[r * dim + q] - mean[q]).to_f64()
+            }
+            let val = acc * inv
+            cov[p * dim + q] = val
+            cov[q * dim + p] = val
+        }
+    }
+    let vecs = Vec.filled(dim * dim, 0.0f64)
+    jacobi_symmetric(mut cov, dim, mut vecs)
+    let order = Vec.with_capacity(dim)
+    for i in 0..dim { order.push(i) }
+    let a: u64 = 1u64
+    while a < dim {
+        let key = order[a]
+        let keig = cov[key * dim + key]
+        let b = a
+        while b > 0u64 && cov[order[b - 1u64] * dim + order[b - 1u64]] < keig {
+            order[b] = order[b - 1u64]
+            b -= 1u64
+        }
+        order[b] = key
+        a += 1u64
+    }
+    let rot = Vec.with_capacity(dim * dim)
+    for i in 0..dim {
+        let col = order[i]
+        for j in 0..dim { rot.push(vecs[j * dim + col].to_f32()) }
+    }
+    let rotated = Vec.with_capacity(rows * dim)
+    let tmp = Vec.with_capacity(dim)
+    for r in 0..rows {
+        opq_rotate(rot.view_of(), dim, mean.view_of(), data[r * dim..(r + 1u64) * dim], mut tmp)
+        for x in tmp { rotated.push(x) }
+    }
+    let pq = Pq.fit_seeded(rotated.view_of(), rows, dim, subspaces, nbits, seed) catch { e => fail e }
+    Opq {
+        dim: dim,
+        rows: rows,
+        subspaces: subspaces,
+        nbits: nbits,
+        mean: mean,
+        rot: rot,
+        pq: pq,
+    }
+}
+
+pub fn Opq.len(opq: Opq) -> u64 { opq.rows }
+
+pub fn Opq.dim(opq: Opq) -> u64 { opq.dim }
+
+pub fn Opq.subspaces(opq: Opq) -> u64 { opq.subspaces }
+
+pub fn Opq.nbits(opq: Opq) -> u64 { opq.nbits }
+
+/// Bytes each encoded vector occupies (the rotation and mean are index-level metadata).
+pub fn Opq.bytes_per_vector(opq: Opq) -> u64 { opq.pq.bytes_per_vector() }
+
+/// The learned rotation `R` (`dim * dim`, row-major); `R R^T = I`.
+pub fn Opq.rot(opq: Opq) -> [f32] from { opq } { opq.rot.view_of() }
+
+/// The centering vector subtracted before the rotation.
+pub fn Opq.mean(opq: Opq) -> [f32] from { opq } { opq.mean.view_of() }
+
+/// Stored code of `row` in subspace `sub`.
+pub fn Opq.code(opq: Opq, row: u64, sub: u64) -> u8 { opq.pq.code(row, sub) }
+
+/// All codes of the rotated index, row-major `rows * subspaces`.
+pub fn Opq.codes(opq: Opq) -> [u8] { opq.pq.codes() }
+
+/// Rotates `v` and quantizes it into `out` (cleared first).
+pub fn Opq.encode_into(opq: Opq, v: [f32], mut out: Vec<u8>) {
+    let rotated = Vec.with_capacity(opq.dim)
+    opq_rotate(opq.rot.view_of(), opq.dim, opq.mean.view_of(), v, mut rotated)
+    opq.pq.encode_into(rotated.view_of(), mut out)
+}
+
+/// Builds the ADC table from the rotated query `R (query - mean)`.
+pub fn Opq.build_table(opq: Opq, query: [f32], mut table: Vec<f32>) fails { PqError } {
+    if query.len() != opq.dim { fail PqError.Shape { len: query.len(), dim: opq.dim } }
+    let rotated = Vec.with_capacity(opq.dim)
+    opq_rotate(opq.rot.view_of(), opq.dim, opq.mean.view_of(), query, mut rotated)
+    opq.pq.build_table(rotated.view_of(), mut table)?
+}
+
+/// Asymmetric squared L2 distance between rotated row `row` and a query via its precomputed table.
+pub fn Opq.approx_l2(opq: Opq, row: u64, table: [f32]) -> f32 {
+    opq.pq.approx_l2(row, table)
+}
+
+/// Top-`k` rows by rotated-scale ADC score (lower is better).
+pub fn Opq.search(opq: Opq, query: [f32], k: u64) -> Vec<Candidate> fails { PqError } {
+    if query.len() != opq.dim { fail PqError.Shape { len: query.len(), dim: opq.dim } }
+    let rotated = Vec.with_capacity(opq.dim)
+    opq_rotate(opq.rot.view_of(), opq.dim, opq.mean.view_of(), query, mut rotated)
+    opq.pq.search(rotated.view_of(), k)?
+}
+
+/// ADC top-`candidates` followed by exact full-precision `rerank_l2` of those rows against
+/// original `data` and `query` (L2 is invariant under the orthogonal rotation and shift).
+pub fn Opq.search_rerank(opq: Opq, data: [f32], query: [f32], k: u64, candidates: u64) -> Vec<Candidate> fails { PqError } {
+    if data.len() != opq.rows * opq.dim { fail PqError.Shape { len: data.len(), dim: opq.dim } }
+    let take = if candidates == 0u64 { k } else { candidates }
+    let approx = opq.search(query, take)?
+    let rows = Vec.with_capacity(approx.len())
+    for c in approx { rows.push(c.row) }
+    rerank_l2(data, opq.dim, query, rows.view_of(), k)
+}
