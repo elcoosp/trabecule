@@ -31,6 +31,28 @@ priv fn pq_matrix(n: u64, dim: u64, seed: u64) -> Vec<f32> {
     data
 }
 
+@overflow(wrap)
+priv fn pq_split_vec(seed: u64, dim: u64) -> Vec<f32> {
+    let z = pq_vec(seed, dim)
+    let sgn = if z[0] > 0.5f32 { 1.0f32 } else { -1.0f32 }
+    let v = Vec.with_capacity(dim)
+    for d in 0..dim {
+        let s = if d % 2u64 == 0u64 { sgn } else { -sgn }
+        v.push(z[d] + 2.0f32 * s)
+    }
+    v
+}
+
+@overflow(wrap)
+priv fn pq_split_matrix(n: u64, dim: u64, seed: u64) -> Vec<f32> {
+    let data = Vec.with_capacity(n * dim)
+    for i in 0..n {
+        let v = pq_split_vec(seed + i, dim)
+        for x in v { data.push(x) }
+    }
+    data
+}
+
 priv fn pq_recall(got: Vec<Candidate>, want: Vec<Candidate>) -> f64 {
     let hits: u64 = 0u64
     for w in want {
@@ -355,20 +377,24 @@ test "opq recall@10 vs pq on 400 32-dim vectors" {
     for i in 0..n { all.push(i) }
     provide { std.tasks.PoolTasks } {
         let pq = Pq.fit_seeded(data.view_of(), n, dim, subs, 8u64, 7u64)?
+        let opq_pca = Opq.fit_pca_seeded(data.view_of(), n, dim, subs, 8u64, 7u64)?
         let opq = Opq.fit_seeded(data.view_of(), n, dim, subs, 8u64, 7u64)?
         assert opq_ortho_dev(opq.rot(), dim) < 1.0e-4f32
         let queries: u64 = 20u64
         let pq_total = 0.0f64
+        let pca_total = 0.0f64
         let opq_total = 0.0f64
         for qi in 0..queries {
             let q = pq_vec(9000u64 + qi, dim)
             let truth = rerank_l2(data.view_of(), dim, q.view_of(), all.view_of(), 10u64)
             pq_total += pq_recall(pq.search(q.view_of(), 10u64)?, truth)
+            pca_total += pq_recall(opq_pca.search(q.view_of(), 10u64)?, truth)
             opq_total += pq_recall(opq.search(q.view_of(), 10u64)?, truth)
         }
         let p = pq_total / queries.to_f64()
         let o = opq_total / queries.to_f64()
         dbg(p)
+        dbg(pca_total / queries.to_f64())
         dbg(o)
         assert o >= p - 0.02f64
         assert o >= 0.6f64
@@ -430,5 +456,92 @@ test "opq refuses bad shapes and configs" {
         assert (try ok.build_table(badq.view_of(), mut tbl)).is_err()
         assert (try ok.search(badq.view_of(), 5u64)).is_err()
         assert (try ok.search_rerank(data.view_of(), badq.view_of(), 5u64, 10u64)).is_err()
+    }
+}
+
+test "opq procrustes solver is orthogonal and maximizes trace" {
+    let dim: u64 = 3u64
+    let rot1 = Vec.with_capacity(9u64)
+    let c = 0.8f64
+    let s = 0.6f64
+    for row in [c, -s, 0.0f64, s, c, 0.0f64, 0.0f64, 0.0f64, 1.0f64] { rot1.push(row) }
+    let rot2 = Vec.with_capacity(9u64)
+    for row in [1.0f64, 0.0f64, 0.0f64, 0.0f64, c, -s, 0.0f64, s, c] { rot2.push(row) }
+    let a = Vec.filled(9u64, 0.0f64)
+    for i in 0..dim {
+        for j in 0..dim {
+            let acc: f64 = 0.0f64
+            for k in 0..dim {
+                let sv = if k == 0u64 { 8.0f64 } else if k == 1u64 { 4.0f64 } else { 2.0f64 }
+                acc += rot1[i * dim + k] * sv * rot2[j * dim + k]
+            }
+            a[i * dim + j] = acc
+        }
+    }
+    let q = Vec.with_capacity(9u64)
+    opq_procrustes(a.view_of(), dim, mut q)
+    let tr: f64 = 0.0f64
+    for i in 0..dim {
+        for j in 0..dim { tr += q[i * dim + j] * a[j * dim + i] }
+    }
+    dbg(tr)
+    assert (tr - 14.0f64).abs() < 1.0e-6f64
+    for i in 0..dim {
+        for j in 0..dim {
+            let acc: f64 = 0.0f64
+            for k in 0..dim { acc += q[i * dim + k] * q[j * dim + k] }
+            let want = if i == j { 1.0f64 } else { 0.0f64 }
+            assert (acc - want).abs() < 1.0e-6f64
+        }
+    }
+}
+
+test "opq refined beats pq on a non-isotropic split corpus" {
+    let n: u64 = 400u64
+    let dim: u64 = 32u64
+    let subs: u64 = 8u64
+    let data = pq_split_matrix(n, dim, 1u64)
+    let all = Vec.with_capacity(n)
+    for i in 0..n { all.push(i) }
+    provide { std.tasks.PoolTasks } {
+        let pq = Pq.fit_seeded(data.view_of(), n, dim, subs, 4u64, 7u64)?
+        let pca = Opq.fit_pca_seeded(data.view_of(), n, dim, subs, 4u64, 7u64)?
+        let ref = Opq.fit_seeded(data.view_of(), n, dim, subs, 4u64, 7u64)?
+        assert pca.iterations() == 0u64
+        assert ref.iterations() == OPQ_REFINE_ITERS
+        assert ref.iterations() >= 5u64 && ref.iterations() <= 10u64
+        assert opq_ortho_dev(ref.rot(), dim) < 1.0e-4f32
+        let queries: u64 = 40u64
+        let tpq: f64 = 0.0f64
+        let tpca: f64 = 0.0f64
+        let tref: f64 = 0.0f64
+        let rpq: f64 = 0.0f64
+        let rpca: f64 = 0.0f64
+        let rref: f64 = 0.0f64
+        for qi in 0..queries {
+            let q = pq_split_vec(9000u64 + qi, dim)
+            let truth = rerank_l2(data.view_of(), dim, q.view_of(), all.view_of(), 10u64)
+            tpq += pq_recall(pq.search(q.view_of(), 10u64)?, truth)
+            tpca += pq_recall(pca.search(q.view_of(), 10u64)?, truth)
+            tref += pq_recall(ref.search(q.view_of(), 10u64)?, truth)
+            rpq += pq_recall(pq.search_rerank(data.view_of(), q.view_of(), 10u64, 100u64)?, truth)
+            rpca += pq_recall(pca.search_rerank(data.view_of(), q.view_of(), 10u64, 100u64)?, truth)
+            rref += pq_recall(ref.search_rerank(data.view_of(), q.view_of(), 10u64, 100u64)?, truth)
+        }
+        let adc_pq = tpq / queries.to_f64()
+        let adc_pca = tpca / queries.to_f64()
+        let adc_ref = tref / queries.to_f64()
+        let rr_pq = rpq / queries.to_f64()
+        let rr_pca = rpca / queries.to_f64()
+        let rr_ref = rref / queries.to_f64()
+        dbg(adc_pq)
+        dbg(adc_pca)
+        dbg(adc_ref)
+        dbg(rr_pq)
+        dbg(rr_pca)
+        dbg(rr_ref)
+        assert adc_ref >= adc_pq + 0.05f64
+        assert adc_ref >= adc_pca
+        assert rr_ref >= rr_pq
     }
 }

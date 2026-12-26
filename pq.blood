@@ -3,11 +3,13 @@
 /// `2^nbits` centroids, and every row is stored as one `u8` code per subspace (16x smaller than
 /// `f32` for dim 32 / 8 subspaces). Asymmetric distance computation builds one table of squared
 /// L2 distances from the query to every centroid, then sums the codes' table entries.
-/// [[Opq]] adds a learned orthogonal rotation before PQ (OPQ-pca): per-dimension mean centering
-/// plus the eigenvectors of the centered data's covariance (cyclic Jacobi eigen-solver) rotate
-/// rows so variance is concentrated in leading coordinates before the PQ codebooks are fitted.
-/// This is the PCA-rotation variant of OPQ, not the full alternating Procrustes optimization;
-/// see `bench/opq.md`.
+/// [[Opq]] adds a learned orthogonal rotation before PQ: per-dimension mean centering plus the
+/// eigenvectors of the centered data's covariance (cyclic Jacobi eigen-solver) initialize the
+/// rotation, then alternating refinement fits `[[Pq]]` on the rotated rows, rebuilds each row's
+/// PQ reconstruction as a target, and solves the orthogonal Procrustes problem with a Jacobi
+/// SVD (`A = U S V^T`, `Q = U V^T`, `det Q = +1`) to update `R <- Q R`.
+/// [[Opq.fit_pca_seeded]] exposes the PCA-only baseline; `[[Opq.fit_seeded]]` runs the full
+/// alternating refinement; see `bench/opq.md`.
 namespace trabecule
 
 /// Why a product-quantization call was refused.
@@ -470,25 +472,30 @@ pub fn IvfPq.search_rerank(x: IvfPq, data: [f32], query: [f32], k: u64, nprobe: 
     hits
 }
 
-/// OPQ-pca: optimized product quantization with a PCA rotation learned from the data.
+/// Optimized product quantization: mean-centered rows with a learned orthogonal rotation `R`.
 ///
 /// Fitting computes the mean `m`, the covariance `C` of the centered rows `x - m`, and a cyclic
-/// Jacobi eigendecomposition `C = V diag(lambda) V^T`. The rotation is `R = V^T` with rows
-/// ordered by descending eigenvalue, so the rotated vector is `y = R (x - m)` and `R R^T = I`.
-/// A `[[Pq]]` is fitted on the rotated rows; queries use the same `R (q - m)` transform, so
-/// approximate distances are invariant under the orthogonal map. This is the PCA-rotation
-/// variant (`OPQ-pca`), not the full alternating PQ-assignment / Procrustes OPQ.
-/// Product quantizer with a learned PCA rotation. `rot` is `dim * dim` row-major `R`,
-/// `mean` is the `dim`-wide centering vector.
+/// Jacobi eigendecomposition `C = V diag(lambda) V^T`. The initial rotation is `R = V^T` with
+/// rows ordered by descending eigenvalue, so `y = R (x - m)` and `R R^T = I`. Alternating
+/// refinement then repeats: fit `[[Pq]]` on the rotated rows, reconstruct each row from its
+/// codes as the target matrix `T`, accumulate `A = sum_i y_i t_i^T`, and update the rotation by
+/// the orthogonal Procrustes solution `R <- Q R` (`Q = U V^T` from a Jacobi SVD of `A`, with
+/// `det Q = +1`). Queries use the same `R (q - m)` transform, so approximate distances stay
+/// invariant under the orthogonal map. `rot` is `dim * dim` row-major `R`; `mean` is the
+/// `dim`-wide centering vector.
 pub struct Opq {
     priv dim: u64
     priv rows: u64
     priv subspaces: u64
     priv nbits: u64
+    priv iterations: u64
     priv mean: Vec<f32>
     priv rot: Vec<f32>
     priv pq: Pq
 }
+
+/// Number of alternating Procrustes refinement passes run by `[[Opq.fit_seeded]]`.
+pub const OPQ_REFINE_ITERS: u64 = 8u64
 
 /// Cyclic Jacobi eigendecomposition of the symmetric `n x n` matrix `a` (row-major f64).
 /// On return `a` is diagonal (eigenvalues) and the columns of `v` are the eigenvectors.
@@ -560,14 +567,166 @@ priv fn opq_rotate(rot: [f32], dim: u64, mean: [f32], v: [f32], mut out: Vec<f32
     }
 }
 
-/// Fits OPQ-pca with the default seed `0`.
+/// Determinant of a small `n x n` row-major matrix by Gaussian elimination with pivoting.
+priv fn opq_det(mut m: Vec<f64>, n: u64) -> f64 {
+    let det: f64 = 1.0f64
+    for col in 0..n {
+        let piv = col
+        let best = m[col * n + col].abs()
+        for r in col + 1u64..n {
+            let v = m[r * n + col].abs()
+            if v > best {
+                best = v
+                piv = r
+            }
+        }
+        if best <= 1.0e-12f64 { return 0.0f64 }
+        if piv != col {
+            for c in 0..n {
+                let t = m[col * n + c]
+                m[col * n + c] = m[piv * n + c]
+                m[piv * n + c] = t
+            }
+            det = -det
+        }
+        let d = m[col * n + col]
+        det *= d
+        for r in col + 1u64..n {
+            let f = m[r * n + col] / d
+            for c in col..n { m[r * n + c] -= f * m[col * n + c] }
+        }
+    }
+    det
+}
+
+/// Orthogonal Procrustes solution `Q` maximizing `tr(Q A)` (equivalently minimizing
+/// `sum_i ||Q y_i - t_i||^2` for `A = sum_i y_i t_i^T`) for a `dim x dim` row-major `A`.
+/// Computes `A^T A = V diag(s^2) V^T` with the existing cyclic Jacobi eigen-solver, takes
+/// `U = A V S^{-1}` (orthonormal completion for near-zero singular values), and returns
+/// `Q = V diag(1, .., 1, sign(det(U V^T))) U^T` so `det(Q) = +1`.
+priv fn opq_procrustes(a: [f64], dim: u64, mut q: Vec<f64>) {
+    let ata = Vec.filled(dim * dim, 0.0f64)
+    for i in 0..dim {
+        for j in 0..dim {
+            let acc: f64 = 0.0f64
+            for k in 0..dim { acc += a[k * dim + i] * a[k * dim + j] }
+            ata[i * dim + j] = acc
+        }
+    }
+    let vecs = Vec.filled(dim * dim, 0.0f64)
+    jacobi_symmetric(mut ata, dim, mut vecs)
+    let order = Vec.with_capacity(dim)
+    for i in 0..dim { order.push(i) }
+    let oi: u64 = 1u64
+    while oi < dim {
+        let key = order[oi]
+        let keig = ata[key * dim + key]
+        let b = oi
+        while b > 0u64 && ata[order[b - 1u64] * dim + order[b - 1u64]] < keig {
+            order[b] = order[b - 1u64]
+            b -= 1u64
+        }
+        order[b] = key
+        oi += 1u64
+    }
+    let v = Vec.filled(dim * dim, 0.0f64)
+    for col in 0..dim {
+        let ev = order[col]
+        for row in 0..dim { v[row * dim + col] = vecs[row * dim + ev] }
+    }
+    let smax2 = ata[order[0] * dim + order[0]]
+    let tol2 = smax2 * 1.0e-24f64
+    let u = Vec.filled(dim * dim, 0.0f64)
+    for col in 0..dim {
+        let s2 = ata[order[col] * dim + order[col]]
+        if s2 > tol2 && s2 > 0.0f64 {
+            let s = s2.sqrt()
+            for row in 0..dim {
+                let acc: f64 = 0.0f64
+                for k in 0..dim { acc += a[row * dim + k] * v[k * dim + col] }
+                u[row * dim + col] = acc / s
+            }
+        } else {
+            let best: f64 = -1.0f64
+            let bestj: u64 = 0u64
+            for j in 0..dim {
+                let cand = Vec.filled(dim, 0.0f64)
+                cand[j] = 1.0f64
+                for p in 0..col {
+                    let dotp: f64 = 0.0f64
+                    for row in 0..dim { dotp += u[row * dim + p] * cand[row] }
+                    for row in 0..dim { cand[row] -= dotp * u[row * dim + p] }
+                }
+                let nrm: f64 = 0.0f64
+                for row in 0..dim { nrm += cand[row] * cand[row] }
+                if nrm > best {
+                    best = nrm
+                    bestj = j
+                }
+            }
+            let cand = Vec.filled(dim, 0.0f64)
+            cand[bestj] = 1.0f64
+            for p in 0..col {
+                let dotp: f64 = 0.0f64
+                for row in 0..dim { dotp += u[row * dim + p] * cand[row] }
+                for row in 0..dim { cand[row] -= dotp * u[row * dim + p] }
+            }
+            let nrm = if best > 0.0f64 { best.sqrt() } else { 1.0f64 }
+            for row in 0..dim { u[row * dim + col] = cand[row] / nrm }
+        }
+    }
+    let detu = opq_det(mut u.clone(), dim)
+    let detv = opq_det(mut v.clone(), dim)
+    let negate = detu * detv < 0.0f64 && dim > 0u64
+    q.clear()
+    for i in 0..dim {
+        for j in 0..dim {
+            let acc: f64 = 0.0f64
+            for col in 0..dim {
+                let ujc = if negate && col + 1u64 == dim { -u[j * dim + col] } else { u[j * dim + col] }
+                acc += v[i * dim + col] * ujc
+            }
+            q.push(acc)
+        }
+    }
+}
+
+/// Row-major matrix product `out = a b` for `dim x dim` f64 matrices.
+priv fn opq_matmul(a: [f64], b: [f64], dim: u64, mut out: Vec<f64>) {
+    out.clear()
+    for i in 0..dim {
+        for j in 0..dim {
+            let acc: f64 = 0.0f64
+            for k in 0..dim { acc += a[i * dim + k] * b[k * dim + j] }
+            out.push(acc)
+        }
+    }
+}
+
+/// Fits full alternating OPQ (PCA rotation plus `OPQ_REFINE_ITERS` Procrustes passes) with
+/// the default seed `0`.
 pub fn Opq.fit(data: [f32], rows: u64, dim: u64, subspaces: u64, nbits: u64) -> Opq needs { std.tasks.Tasks } fails { PqError } {
     Opq.fit_seeded(data, rows, dim, subspaces, nbits, 0u64)?
 }
 
+/// Fits the PCA-only rotation (no alternating refinement) with the default seed `0`.
+pub fn Opq.fit_pca(data: [f32], rows: u64, dim: u64, subspaces: u64, nbits: u64) -> Opq needs { std.tasks.Tasks } fails { PqError } {
+    Opq.fit_pca_seeded(data, rows, dim, subspaces, nbits, 0u64)?
+}
+
+/// Fits the PCA-only rotation (`OPQ-pca` baseline) with an explicit seed.
+pub fn Opq.fit_pca_seeded(data: [f32], rows: u64, dim: u64, subspaces: u64, nbits: u64, seed: u64) -> Opq needs { std.tasks.Tasks } fails { PqError } {
+    opq_fit_with(data, rows, dim, subspaces, nbits, seed, 0u64)?
+}
+
 /// Fits the mean and covariance rotation (self-contained cyclic Jacobi eigendecomposition),
-/// rotates every row, and fits `[[Pq]]` on the rotated rows. Deterministic for a fixed `seed`.
+/// then runs `OPQ_REFINE_ITERS` alternating PQ-fit / Procrustes-rotation passes, and returns the
+/// final rotation with the `[[Pq]]` fitted on the final rotated rows. Deterministic for a seed.
 pub fn Opq.fit_seeded(data: [f32], rows: u64, dim: u64, subspaces: u64, nbits: u64, seed: u64) -> Opq needs { std.tasks.Tasks } fails { PqError } {
+    opq_fit_with(data, rows, dim, subspaces, nbits, seed, OPQ_REFINE_ITERS)?
+}
+
+priv fn opq_fit_with(data: [f32], rows: u64, dim: u64, subspaces: u64, nbits: u64, seed: u64, iters: u64) -> Opq needs { std.tasks.Tasks } fails { PqError } {
     if dim == 0u64 || rows < 2u64 || data.len() != rows * dim {
         fail PqError.Shape { len: data.len(), dim: dim }
     }
@@ -612,23 +771,56 @@ pub fn Opq.fit_seeded(data: [f32], rows: u64, dim: u64, subspaces: u64, nbits: u
         order[b] = key
         a += 1u64
     }
-    let rot = Vec.with_capacity(dim * dim)
+    let rot64 = Vec.with_capacity(dim * dim)
     for i in 0..dim {
         let col = order[i]
-        for j in 0..dim { rot.push(vecs[j * dim + col].to_f32()) }
+        for j in 0..dim { rot64.push(vecs[j * dim + col]) }
     }
     let rotated = Vec.with_capacity(rows * dim)
     let tmp = Vec.with_capacity(dim)
+    let rot = Vec.with_capacity(dim * dim)
+    for i in 0..dim * dim { rot.push(rot64[i].to_f32()) }
     for r in 0..rows {
         opq_rotate(rot.view_of(), dim, mean.view_of(), data[r * dim..(r + 1u64) * dim], mut tmp)
         for x in tmp { rotated.push(x) }
     }
     let pq = Pq.fit_seeded(rotated.view_of(), rows, dim, subspaces, nbits, seed) catch { e => fail e }
+    for _it in 0..iters {
+        let acc = Vec.filled(dim * dim, 0.0f64)
+        let target = Vec.with_capacity(dim)
+        for r in 0..rows {
+            target.clear()
+            for s in 0..subspaces {
+                let c = pq.code(r, s).to_u64()
+                let cen = pq.codebook(s, c)
+                for x in cen { target.push(x) }
+            }
+            for p in 0..dim {
+                let yp = rotated[r * dim + p].to_f64()
+                for q in 0..dim { acc[p * dim + q] += yp * target[q].to_f64() }
+            }
+        }
+        let qmat = Vec.with_capacity(dim * dim)
+        opq_procrustes(acc.view_of(), dim, mut qmat)
+        let next64 = Vec.with_capacity(dim * dim)
+        opq_matmul(qmat.view_of(), rot64.view_of(), dim, mut next64)
+        rot64.clear()
+        for i in 0..dim * dim { rot64.push(next64[i]) }
+        rot.clear()
+        for i in 0..dim * dim { rot.push(rot64[i].to_f32()) }
+        rotated.clear()
+        for r in 0..rows {
+            opq_rotate(rot.view_of(), dim, mean.view_of(), data[r * dim..(r + 1u64) * dim], mut tmp)
+            for x in tmp { rotated.push(x) }
+        }
+        pq = Pq.fit_seeded(rotated.view_of(), rows, dim, subspaces, nbits, seed) catch { e => fail e }
+    }
     Opq {
         dim: dim,
         rows: rows,
         subspaces: subspaces,
         nbits: nbits,
+        iterations: iters,
         mean: mean,
         rot: rot,
         pq: pq,
@@ -642,6 +834,9 @@ pub fn Opq.dim(opq: Opq) -> u64 { opq.dim }
 pub fn Opq.subspaces(opq: Opq) -> u64 { opq.subspaces }
 
 pub fn Opq.nbits(opq: Opq) -> u64 { opq.nbits }
+
+/// Number of alternating PQ-fit / Procrustes passes this index was fitted with.
+pub fn Opq.iterations(opq: Opq) -> u64 { opq.iterations }
 
 /// Bytes each encoded vector occupies (the rotation and mean are index-level metadata).
 pub fn Opq.bytes_per_vector(opq: Opq) -> u64 { opq.pq.bytes_per_vector() }
