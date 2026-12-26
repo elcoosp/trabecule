@@ -5,6 +5,7 @@
 /// L2 distances from the query to every centroid, then sums the codes' table entries.
 /// OPQ (a learned rotation before PQ) is not implemented here: it needs an orthogonal-transform
 /// optimiser that `pkg/kmeans` does not provide, so PQ operates on the subspaces as given.
+/// The same holds for [[IvfPq]]: see the OPQ note at the end of this file.
 namespace trabecule
 
 /// Why a product-quantization call was refused.
@@ -14,7 +15,9 @@ pub enum PqError {
     BadSubspaces { dim: u64, subspaces: u64 }
     BadNbits { nbits: u64 }
     BadK { k: u64, rows: u64 }
+    BadConfig
     KMeans
+    Blas
 }
 
 /// Product-quantized index: per-subspace codebooks (`subspaces * k * sub_dim` `f32`) and one
@@ -235,3 +238,238 @@ pub fn Pq.search_rerank(pq: Pq, data: [f32], query: [f32], k: u64, candidates: u
     for c in approx { rows.push(c.row) }
     rerank_l2(data, pq.dim, query, rows.view_of(), k)
 }
+
+/// IVF-PQ build knobs: `nlist` coarse k-means lists, `nprobe` lists probed by default, and the
+/// product quantizer (`subspaces` of width `dim / subspaces`, `2^nbits` centroids each).
+@derive(Eq, Show, Copy)
+pub struct IvfPqConfig {
+    pub dim: u64
+    pub nlist: u64 = 16
+    pub nprobe: u64 = 4
+    pub subspaces: u64 = 8
+    pub nbits: u64 = 8
+    pub seed: u64 = 0
+}
+
+/// Inverted-file product-quantized index. Rows are coarse-assigned by `pkg/kmeans`; each row is
+/// encoded as the PQ code of its **residual** `row - coarse_centroid` (the original IVF-PQ
+/// formulation). Inverted lists are flat `head`/`next` arrays over row indices.
+pub struct IvfPq {
+    priv dim: u64
+    priv rows: u64
+    priv nlist: u64
+    priv nprobe: u64
+    priv subspaces: u64
+    priv nbits: u64
+    priv centroids: Vec<f32>
+    priv pq: Pq
+    priv head: Vec<u32>
+    priv next: Vec<u32>
+    priv ids: Vec<u64>
+    priv assigned: Vec<u32>
+}
+
+/// Coarse-quantizes with `kmeans.fit_f32`, fits a [[Pq]] on the residuals `row - centroid`, and
+/// links rows into inverted lists. Deterministic for a fixed `cfg.seed`.
+pub fn IvfPq.build(data: [f32], ids: [u64], cfg: IvfPqConfig) -> IvfPq needs { std.tasks.Tasks } fails { PqError } {
+    if cfg.dim == 0u64 || cfg.nlist == 0u64 { fail PqError.BadConfig }
+    if data.len() % cfg.dim != 0u64 { fail PqError.Shape { len: data.len(), dim: cfg.dim } }
+    let rows = data.len() / cfg.dim
+    if rows == 0u64 || ids.len() != rows { fail PqError.Shape { len: data.len(), dim: cfg.dim } }
+    if cfg.nlist > rows { fail PqError.BadConfig }
+    if cfg.subspaces == 0u64 || cfg.dim % cfg.subspaces != 0u64 {
+        fail PqError.BadSubspaces { dim: cfg.dim, subspaces: cfg.subspaces }
+    }
+    if cfg.nbits == 0u64 || cfg.nbits > 8u64 { fail PqError.BadNbits { nbits: cfg.nbits } }
+    let k = 1u64 << cfg.nbits
+    if k > rows { fail PqError.BadK { k: k, rows: rows } }
+    let opts = kmeans.Options {
+        k: cfg.nlist,
+        seed: cfg.seed,
+        init: .PlusPlus,
+        algorithm: .Lloyd,
+        metric: .Euclidean,
+    }
+    let fitted = kmeans.fit_f32(data, cfg.dim, opts) catch { _ => fail PqError.KMeans }
+    let centroids = Vec.with_capacity(cfg.nlist * cfg.dim)
+    for i in 0..cfg.nlist * cfg.dim { centroids.push(fitted.centroids[i].to_f32()) }
+    let residuals = Vec.with_capacity(rows * cfg.dim)
+    for i in 0..rows {
+        let c = fitted.labels[i].to_u64()
+        let base = i * cfg.dim
+        let cbase = c * cfg.dim
+        for d in 0..cfg.dim {
+            residuals.push(data[base + d] - centroids[cbase + d])
+        }
+    }
+    let pq = Pq.fit_seeded(residuals.view_of(), rows, cfg.dim, cfg.subspaces, cfg.nbits, sub_seed(cfg.seed, cfg.nlist)) catch { e => fail e }
+    let head = Vec.filled(cfg.nlist, NONE)
+    let next = Vec.filled(rows, NONE)
+    let assigned = Vec.with_capacity(rows)
+    for i in 0..rows {
+        let c = fitted.labels[i].to_u64()
+        next[i] = head[c]
+        head[c] = i.to_u32()
+        assigned.push(c.to_u32())
+    }
+    let id_vec = Vec.with_capacity(rows)
+    for i in 0..rows { id_vec.push(ids[i]) }
+    IvfPq {
+        dim: cfg.dim,
+        rows: rows,
+        nlist: cfg.nlist,
+        nprobe: if cfg.nprobe == 0u64 { 1u64 } else { cfg.nprobe },
+        subspaces: cfg.subspaces,
+        nbits: cfg.nbits,
+        centroids: centroids,
+        pq: pq,
+        head: head,
+        next: next,
+        ids: id_vec,
+        assigned: assigned,
+    }
+}
+
+pub fn IvfPq.len(x: IvfPq) -> u64 {
+    x.rows
+}
+
+pub fn IvfPq.dim(x: IvfPq) -> u64 {
+    x.dim
+}
+
+pub fn IvfPq.nlist(x: IvfPq) -> u64 {
+    x.nlist
+}
+
+pub fn IvfPq.nprobe(x: IvfPq) -> u64 {
+    x.nprobe
+}
+
+pub fn IvfPq.subspaces(x: IvfPq) -> u64 {
+    x.subspaces
+}
+
+pub fn IvfPq.nbits(x: IvfPq) -> u64 {
+    x.nbits
+}
+
+/// Bytes each encoded vector occupies: one `u8` code per subspace.
+pub fn IvfPq.bytes_per_vector(x: IvfPq) -> u64 {
+    x.subspaces
+}
+
+/// The coarse centroid `c` (`dim` `f32`).
+pub fn IvfPq.centroid(x: IvfPq, c: u64) -> [f32] from { x } {
+    let base = c * x.dim
+    x.centroids.view_of()[base..base + x.dim]
+}
+
+/// The residual PQ code of `row` in subspace `sub`.
+pub fn IvfPq.code(x: IvfPq, row: u64, sub: u64) -> u8 {
+    x.pq.code(row, sub)
+}
+
+/// The coarse list `row` was assigned to.
+pub fn IvfPq.assigned(x: IvfPq, row: u64) -> u64 {
+    x.assigned[row].to_u64()
+}
+
+/// All residual codebooks, subspace-major `subspaces * k * sub_dim`.
+pub fn IvfPq.codebooks(x: IvfPq) -> [f32] from { x } {
+    x.pq.codebooks.view_of()
+}
+
+/// Number of rows in inverted list `c`.
+pub fn IvfPq.list_len(x: IvfPq, c: u64) -> u64 {
+    let n: u64 = 0u64
+    let p = x.head[c]
+    while p != NONE {
+        n += 1u64
+        p = x.next[p.to_u64()]
+    }
+    n
+}
+
+/// Internal search: returns row indices + approximate squared-L2 scores, ascending.
+/// Because codes are residuals, the ADC table for a probed list is built from the query residual
+/// `query - centroid[c]`, so one table is built per probed list (not one shared per query).
+priv fn ivfpq_search_rows(x: IvfPq, query: [f32], k: u64, nprobe: u64) -> Vec<Candidate> fails { PqError } {
+    if query.len() != x.dim { fail PqError.Shape { len: query.len(), dim: x.dim } }
+    let best = Vec.with_capacity(k)
+    if x.rows == 0u64 || k == 0u64 { return best }
+    let probe = if nprobe == 0u64 { x.nprobe } else { nprobe }
+    let probe_eff = if probe > x.nlist { x.nlist } else { probe }
+    provide { blas.Ref } {
+        let cd = Vec.with_capacity(x.nlist)
+        for c in 0..x.nlist {
+            let base = c * x.dim
+            let d = distance(.L2, query, x.centroids.view_of()[base..base + x.dim]) catch { _ => fail PqError.Blas }
+            cd.push(d)
+        }
+        let chosen = Vec.with_capacity(probe_eff)
+        let used = Vec.filled(x.nlist, 0u8)
+        let step: u64 = 0u64
+        while step < probe_eff {
+            let pick: u64 = x.nlist
+            for c in 0..x.nlist {
+                if used[c] == 0u8 {
+                    if pick == x.nlist || cd[c] < cd[pick] { pick = c }
+                }
+            }
+            used[pick] = 1u8
+            chosen.push(pick)
+            step += 1u64
+        }
+        let qres = Vec.with_capacity(x.dim)
+        let table = Vec.with_capacity(x.subspaces * x.pq.k)
+        for c in chosen {
+            let base = c * x.dim
+            let cent = x.centroids.view_of()[base..base + x.dim]
+            qres.clear()
+            for d in 0..x.dim { qres.push(query[d] - cent[d]) }
+            x.pq.build_table(qres.view_of(), mut table)?
+            let p = x.head[c]
+            while p != NONE {
+                let row = p.to_u64()
+                let score = x.pq.approx_l2(row, table.view_of())
+                insert_top(mut best, Candidate { row: row, score: score }, k)
+                p = x.next[row]
+            }
+        }
+        best
+    }
+}
+
+/// Top-`k` approximate hits (`Hit.id` is the caller's id; lower `score` is better) by scanning
+/// the `nprobe` coarse lists closest to `query` on `blas.Blas`, using residual ADC codes.
+pub fn IvfPq.search(x: IvfPq, query: [f32], k: u64, nprobe: u64) -> Vec<Hit> fails { PqError } {
+    let best = ivfpq_search_rows(x, query, k, nprobe)?
+    let hits = Vec.with_capacity(best.len())
+    for c in best {
+        hits.push(Hit { id: x.ids[c.row], score: c.score })
+    }
+    hits
+}
+
+/// Approximate top-`candidates` followed by exact full-precision L2 rerank of those rows against
+/// `data` (`rows * dim`), returning the exact top-`k` hits.
+pub fn IvfPq.search_rerank(x: IvfPq, data: [f32], query: [f32], k: u64, nprobe: u64, candidates: u64) -> Vec<Hit> fails { PqError } {
+    if data.len() != x.rows * x.dim { fail PqError.Shape { len: data.len(), dim: x.dim } }
+    let take = if candidates == 0u64 { k } else { candidates }
+    let approx = ivfpq_search_rows(x, query, take, nprobe)?
+    let rows = Vec.with_capacity(approx.len())
+    for c in approx { rows.push(c.row) }
+    let ranked = rerank_l2(data, x.dim, query, rows.view_of(), k)
+    let hits = Vec.with_capacity(ranked.len())
+    for c in ranked {
+        hits.push(Hit { id: x.ids[c.row], score: c.score })
+    }
+    hits
+}
+
+// OPQ status: NOT implemented. A learned rotation (optimized product quantization) needs an
+// alternating optimiser over an eigenvalue/SVD step (orthogonal Procrustes) and a vector
+// assignment step; neither `pkg/kmeans` nor `std` provides a linear-algebra optimizer, and
+// `std.simd` only offers vector arithmetic. A seeded random Householder rotation is not a
+// learned OPQ transform, so none is exposed here; PQ/IVF-PQ quantize the subspaces as given.

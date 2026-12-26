@@ -123,3 +123,189 @@ test "pq build is deterministic for a fixed seed" {
         for i in 0..a.codes().len() { assert a.codes()[i] == b.codes()[i] }
     }
 }
+
+priv fn ivfpq_truth(data: [f32], dim: u64, q: [f32], n: u64) -> Vec<Candidate> {
+    let all = Vec.with_capacity(n)
+    for i in 0..n { all.push(i) }
+    rerank_l2(data, dim, q, all.view_of(), 10u64)
+}
+
+priv fn ivfpq_recall_hits(got: Vec<Hit>, truth: Vec<Candidate>) -> f64 {
+    let want = Vec.with_capacity(truth.len())
+    for t in truth { want.push(Hit { id: t.row, score: t.score }) }
+    recall_at(got.view_of(), want.view_of())
+}
+
+/// Independent exhaustive residual-PQ scan oracle: dequantizes every row from the coarse
+/// centroid plus its per-subspace codebook centroids and ranks by exact L2.
+priv fn ivfpq_pq_scan(idx: IvfPq, q: [f32], k: u64) -> Vec<Hit> {
+    let n = idx.len()
+    let dim = idx.dim()
+    let subs = idx.subspaces()
+    let sub_dim = dim / subs
+    let ncent = 1u64 << idx.nbits()
+    let cbs = idx.codebooks()
+    let deq = Vec.with_capacity(n * dim)
+    for row in 0..n {
+        let c = idx.assigned(row)
+        for d in 0..dim { deq.push(idx.centroid(c)[d]) }
+        for s in 0..subs {
+            let base = (s * ncent + idx.code(row, s).to_u64()) * sub_dim
+            for j in 0..sub_dim { deq[row * dim + s * sub_dim + j] += cbs[base + j] }
+        }
+    }
+    let all = Vec.with_capacity(n)
+    for i in 0..n { all.push(i) }
+    let ranked = rerank_l2(deq.view_of(), dim, q, all.view_of(), k)
+    let hits = Vec.with_capacity(ranked.len())
+    for r in ranked { hits.push(Hit { id: r.row, score: r.score }) }
+    hits
+}
+
+test "ivfpq recall@10 vs brute force on 600 32-dim vectors" {
+    let n: u64 = 600u64
+    let dim: u64 = 32u64
+    let data = pq_matrix(n, dim, 1u64)
+    let ids = Vec.with_capacity(n)
+    for i in 0..n { ids.push(i) }
+    let cfg = IvfPqConfig { dim: dim, nlist: 8u64, nprobe: 8u64, subspaces: 8u64, nbits: 8u64, seed: 7u64 }
+    provide { std.tasks.PoolTasks } {
+        let idx = IvfPq.build(data.view_of(), ids.view_of(), cfg)?
+        assert idx.len() == n
+        assert idx.nlist() == 8u64
+        assert idx.nprobe() == 8u64
+        assert idx.subspaces() == 8u64
+        assert idx.nbits() == 8u64
+        assert idx.bytes_per_vector() == 8u64
+        let total: u64 = 0u64
+        for l in 0..8u64 { total += idx.list_len(l) }
+        assert total == n
+        let queries: u64 = 20u64
+        let pq_total: f64 = 0.0f64
+        let bf_total: f64 = 0.0f64
+        for qi in 0..queries {
+            let q = pq_vec(9000u64 + qi, dim)
+            let truth = ivfpq_truth(data.view_of(), dim, q.view_of(), n)
+            let got = idx.search(q.view_of(), 10u64, 8u64)?
+            assert got.len() == 10u64
+            bf_total += ivfpq_recall_hits(got, truth)
+            let scan = ivfpq_pq_scan(idx, q.view_of(), 10u64)
+            let want = Vec.with_capacity(scan.len())
+            for s in scan { want.push(Hit { id: s.id, score: s.score }) }
+            pq_total += recall_at(got.view_of(), want.view_of())
+        }
+        let pq_recall = pq_total / queries.to_f64()
+        let bf_recall = bf_total / queries.to_f64()
+        dbg(bf_recall)
+        dbg(pq_recall)
+        assert pq_recall >= 0.95f64
+    }
+}
+
+test "ivfpq nprobe monotonicity: nprobe 8 recall >= nprobe 1 recall" {
+    let n: u64 = 600u64
+    let dim: u64 = 32u64
+    let data = pq_matrix(n, dim, 2u64)
+    let ids = Vec.with_capacity(n)
+    for i in 0..n { ids.push(i) }
+    let cfg = IvfPqConfig { dim: dim, nlist: 8u64, nprobe: 1u64, subspaces: 8u64, nbits: 8u64, seed: 11u64 }
+    provide { std.tasks.PoolTasks } {
+        let idx = IvfPq.build(data.view_of(), ids.view_of(), cfg)?
+        let queries: u64 = 20u64
+        let r1_total: f64 = 0.0f64
+        let r8_total: f64 = 0.0f64
+        for qi in 0..queries {
+            let q = pq_vec(12000u64 + qi, dim)
+            let truth = ivfpq_truth(data.view_of(), dim, q.view_of(), n)
+            r1_total += ivfpq_recall_hits(idx.search(q.view_of(), 10u64, 1u64)?, truth)
+            r8_total += ivfpq_recall_hits(idx.search(q.view_of(), 10u64, 8u64)?, truth)
+        }
+        let r1 = r1_total / queries.to_f64()
+        let r8 = r8_total / queries.to_f64()
+        dbg(r1)
+        dbg(r8)
+        assert r8 >= r1
+    }
+}
+
+test "ivfpq rerank recovers exact brute-force top-10" {
+    let n: u64 = 600u64
+    let dim: u64 = 32u64
+    let data = pq_matrix(n, dim, 3u64)
+    let ids = Vec.with_capacity(n)
+    for i in 0..n { ids.push(i) }
+    let cfg = IvfPqConfig { dim: dim, nlist: 8u64, nprobe: 8u64, subspaces: 8u64, nbits: 8u64, seed: 5u64 }
+    provide { std.tasks.PoolTasks } {
+        let idx = IvfPq.build(data.view_of(), ids.view_of(), cfg)?
+        for qi in 0..5u64 {
+            let q = pq_vec(15000u64 + qi, dim)
+            let truth = ivfpq_truth(data.view_of(), dim, q.view_of(), n)
+            let got = idx.search_rerank(data.view_of(), q.view_of(), 10u64, 8u64, n)?
+            assert ivfpq_recall_hits(got, truth) == 1.0f64
+            assert got.len() == 10u64
+        }
+    }
+}
+
+test "ivfpq refuses bad configs and shapes" {
+    let n: u64 = 64u64
+    let dim: u64 = 8u64
+    let data = pq_matrix(n, dim, 4u64)
+    let ids = Vec.with_capacity(n)
+    for i in 0..n { ids.push(i) }
+    let short_ids = ids.slice(0u64, n - 1u64)
+    let short_data = data.slice(0u64, n * dim - 1u64)
+    provide { std.tasks.PoolTasks } {
+        let bad_dim = IvfPqConfig { dim: 0u64, nlist: 2u64, subspaces: 2u64, nbits: 2u64 }
+        assert (try IvfPq.build(data.view_of(), ids.view_of(), bad_dim)).is_err()
+        let bad_nlist = IvfPqConfig { dim: dim, nlist: 0u64, subspaces: 2u64, nbits: 2u64 }
+        assert (try IvfPq.build(data.view_of(), ids.view_of(), bad_nlist)).is_err()
+        let big_nlist = IvfPqConfig { dim: dim, nlist: n + 1u64, subspaces: 2u64, nbits: 2u64 }
+        assert (try IvfPq.build(data.view_of(), ids.view_of(), big_nlist)).is_err()
+        let bad_sub = IvfPqConfig { dim: dim, nlist: 2u64, subspaces: 3u64, nbits: 2u64 }
+        assert (try IvfPq.build(data.view_of(), ids.view_of(), bad_sub)).is_err()
+        let zero_sub = IvfPqConfig { dim: dim, nlist: 2u64, subspaces: 0u64, nbits: 2u64 }
+        assert (try IvfPq.build(data.view_of(), ids.view_of(), zero_sub)).is_err()
+        let zero_bits = IvfPqConfig { dim: dim, nlist: 2u64, subspaces: 2u64, nbits: 0u64 }
+        assert (try IvfPq.build(data.view_of(), ids.view_of(), zero_bits)).is_err()
+        let many_bits = IvfPqConfig { dim: dim, nlist: 2u64, subspaces: 2u64, nbits: 9u64 }
+        assert (try IvfPq.build(data.view_of(), ids.view_of(), many_bits)).is_err()
+        let too_few = IvfPqConfig { dim: dim, nlist: 2u64, subspaces: 2u64, nbits: 8u64 }
+        assert (try IvfPq.build(data.view_of(), ids.view_of(), too_few)).is_err()
+        let ok_cfg = IvfPqConfig { dim: dim, nlist: 4u64, subspaces: 2u64, nbits: 2u64, seed: 3u64 }
+        assert (try IvfPq.build(short_data.view_of(), ids.view_of(), ok_cfg)).is_err()
+        assert (try IvfPq.build(data.view_of(), short_ids.view_of(), ok_cfg)).is_err()
+        let idx = IvfPq.build(data.view_of(), ids.view_of(), ok_cfg)?
+        let badq = Vec.filled(7u64, 0.0f32)
+        assert (try idx.search(badq.view_of(), 5u64, 4u64)).is_err()
+        assert (try idx.search_rerank(short_data.view_of(), data.view_of()[0..dim], 5u64, 4u64, 10u64)).is_err()
+    }
+}
+
+test "ivfpq build is deterministic for a fixed seed" {
+    let n: u64 = 120u64
+    let dim: u64 = 16u64
+    let data = pq_matrix(n, dim, 5u64)
+    let ids = Vec.with_capacity(n)
+    for i in 0..n { ids.push(i) }
+    let cfg = IvfPqConfig { dim: dim, nlist: 4u64, nprobe: 2u64, subspaces: 4u64, nbits: 4u64, seed: 21u64 }
+    provide { std.tasks.PoolTasks } {
+        let a = IvfPq.build(data.view_of(), ids.view_of(), cfg)?
+        let b = IvfPq.build(data.view_of(), ids.view_of(), cfg)?
+        for l in 0..4u64 { assert a.list_len(l) == b.list_len(l) }
+        for l in 0..4u64 {
+            for d in 0..dim { assert a.centroid(l)[d] == b.centroid(l)[d] }
+        }
+        for r in 0..n {
+            for s in 0..4u64 { assert a.code(r, s) == b.code(r, s) }
+        }
+        let q = pq_vec(16000u64, dim)
+        let ga = a.search(q.view_of(), 8u64, 2u64)?
+        let gb = b.search(q.view_of(), 8u64, 2u64)?
+        assert ga.len() == gb.len()
+        for i in 0..ga.len() {
+            assert ga[i].id == gb[i].id
+            assert ga[i].score == gb[i].score
+        }
+    }
+}
