@@ -1,0 +1,138 @@
+/// Measured SIFT1M prefix recall@10 ledger: loads TEXMEX SIFT1M `.fvecs` files from disk,
+/// builds an HNSW index over the first `TRABECULE_SIFT1M_N` base vectors (default 20000) and
+/// measures recall@10 against the exact brute-force top-10 over that same prefix, so recall is
+/// exact for the prefix rather than the full 1M ground truth.
+///
+/// Skipped unless `TRABECULE_SIFT1M_DIR` points at an extracted SIFT1M directory:
+/// `TRABECULE_SIFT1M_DIR=/tmp/sift1m-dl/sift blood test bench/sift1m_tests.blood -k sift1m --show-output`
+/// `TRABECULE_SIFT1M_N=10000` and `TRABECULE_SIFT1M_Q=200` resize the prefix and query count.
+namespace trabecule
+
+priv fn sift1m_env_u64(name: str, fallback: u64) -> u64 needs { std.sys.Env } {
+    if std.sys.Env.var(name) is .Some(raw) {
+        std.num.parse_u64(raw) ?? fallback
+    } else {
+        fallback
+    }
+}
+
+/// Reads at most the first `want` records of an `.fvecs` file without materializing the rest.
+/// Peak memory is one raw file read plus the prefix vectors; the raw bytes are dropped on return.
+priv fn sift1m_load_prefix(path: str, want: u64) -> Dataset needs { std.sys.Fs } fails { DatasetError, std.sys.IoError } {
+    let bytes = std.sys.Fs.read(path)?
+    if bytes.len() < 4u64 { fail DatasetError.Truncated }
+    let dim = std.bytes.load_u32_le(bytes.view_of(), 0u64)
+    if dim == 0u32 || dim > 2147483647u32 { fail DatasetError.Shape }
+    let stride = 4u64 + dim.to_u64() * 4u64
+    let have = bytes.len() / stride
+    if have == 0u64 { fail DatasetError.Truncated }
+    let n = if have < want { have } else { want }
+    read_fvecs(bytes.view_of()[0..n * stride])?
+}
+
+/// Exact top-`k` over the first `rows` vectors of `data` (id = row index, lower score first).
+priv fn sift1m_exact_topk(data: [f32], dim: u64, rows: u64, q: [f32], k: u64) -> Vec<Hit> {
+    let out = Vec.with_capacity(k)
+    for i in 0..rows {
+        let base = i * dim
+        let d = l2_sq_simd(q, data[base..base + dim])
+        let n = out.len()
+        let take = if n < k { true } else { d < out[n - 1u64].score }
+        if take {
+            let pos = loop (at: u64 = 0) {
+                if at >= n { break at }
+                if d < out[at].score { break at }
+                continue(at + 1u64)
+            }
+            out.push(Hit { id: i, score: d })
+            let j = out.len() - 1u64
+            while j > pos {
+                let tmp = out[j - 1u64]
+                out[j - 1u64] = out[j]
+                out[j] = tmp
+                j -= 1u64
+            }
+            if out.len() > k {
+                let _drop = out.pop() ?? Hit { id: 0u64, score: 0.0f32 }
+            }
+        }
+    }
+    out
+}
+
+priv fn sift1m_run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { HnswError, DatasetError, std.sys.IoError } {
+    let dir = std.sys.Env.var("TRABECULE_SIFT1M_DIR") ?? "/tmp/sift1m-dl/sift"
+    let want_n = sift1m_env_u64("TRABECULE_SIFT1M_N", 20000u64)
+    let want_q = sift1m_env_u64("TRABECULE_SIFT1M_Q", 200u64)
+    let base = sift1m_load_prefix(std.path.join(dir, "sift_base.fvecs"), want_n)?
+    let queries = sift1m_load_prefix(std.path.join(dir, "sift_query.fvecs"), want_q)?
+    let k: u64 = 10u64
+    let dim = base.dim
+    if dim == 0u64 || dim != queries.dim || queries.n == 0u64 { fail DatasetError.Shape }
+    let n = base.n
+    let m = sift1m_env_u64("TRABECULE_SIFT1M_M", 16u64)
+    let ef_construction = sift1m_env_u64("TRABECULE_SIFT1M_EF_CONSTRUCTION", 200u64)
+    let qdata = queries.data.view_of()
+    let truth = Vec.with_capacity(queries.n * k)
+    for q in 0..queries.n {
+        let qv = qdata[q * dim .. (q + 1u64) * dim]
+        let top = sift1m_exact_topk(base.data.view_of(), dim, n, qv, k)
+        for h in top.view_of() { truth.push(h) }
+    }
+    let idx = Hnsw.new(Config {
+        dim: dim,
+        metric: .L2,
+        m: m,
+        ef_construction: ef_construction,
+        seed: 42u64,
+    })?
+    let vectors = base.data.view_of()
+    let tbuild = std.time.Timer.start()
+    for i in 0..n {
+        idx.insert(i, vectors[i * dim .. (i + 1u64) * dim])?
+    }
+    let build_ms = tbuild.elapsed_ns() / 1000000u64
+    let inv = idx.validate()
+    let build_line = BuildRow {
+        n: n,
+        dim: dim,
+        m: m,
+        ef_construction: ef_construction,
+        build_ms: build_ms,
+        unreachable: inv.unreachable,
+    }.json()
+    std.sys.Stdio.write_out("$build_line\n")?
+    let efs: [u64; 4] = [16u64, 32u64, 64u64, 128u64]
+    let all_met = true
+    for e in efs {
+        let _warm = idx.search(qdata[0..dim], k, e)?
+        let total: f64 = 0.0f64
+        let total_ns: u64 = 0u64
+        for q in 0..queries.n {
+            let qv = qdata[q * dim .. (q + 1u64) * dim]
+            let t = std.time.Timer.start()
+            let got = idx.search(qv, k, e)?
+            total_ns += t.elapsed_ns()
+            total += recall_at(got.view_of(), truth[q * k .. (q + 1u64) * k])
+        }
+        let recall = total / queries.n.to_f64()
+        let qps = if total_ns == 0u64 { 0.0f64 } else { queries.n.to_f64() * 1000000000.0f64 / total_ns.to_f64() }
+        let line = SearchRow { n: n, dim: dim, k: k, ef: e, recall_at_k: recall, qps: qps }.json()
+        std.sys.Stdio.write_out("$line\n")?
+        if recall < 0.99f64 { all_met = false }
+    }
+    let met = if all_met { "true" } else { "false" }
+    std.sys.Stdio.write_out("{\"kind\":\"verdict\",\"gate\":0.99,\"met\":$met}\n")?
+    0u8
+}
+
+test "bench sift1m prefix recall10" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.Clock.Live } {
+        if std.sys.Env.var("TRABECULE_SIFT1M_DIR") is .None {
+            dbg("sift1m benchmark skipped: set TRABECULE_SIFT1M_DIR to an extracted SIFT1M directory")
+            return
+        }
+        let code = sift1m_run()?
+        assert code == 0u8
+    }
+}
