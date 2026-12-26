@@ -1,0 +1,88 @@
+/// Dataset tests: tiny in-memory `.fvecs` / `.ivecs` fixtures, shape refusal and truncation.
+namespace trabecule
+
+priv fn ds_push_f32_le(mut w: std.bytes.Writer, x: f32) {
+    w.push_u32_le(std.f32.to_bits(x))
+}
+
+/// Two 3-d vectors: (1, 2, 3) and (-4, 0.5, 6).
+priv fn fvecs_fixture() -> Vec<u8> {
+    let w = std.bytes.Writer.new()
+    w.push_u32_le(3u32)
+    ds_push_f32_le(mut w, 1.0f32)
+    ds_push_f32_le(mut w, 2.0f32)
+    ds_push_f32_le(mut w, 3.0f32)
+    w.push_u32_le(3u32)
+    ds_push_f32_le(mut w, -4.0f32)
+    ds_push_f32_le(mut w, 0.5f32)
+    ds_push_f32_le(mut w, 6.0f32)
+    w.into_vec()
+}
+
+/// Two 2-id ground-truth rows: [7, 9] and [3, 1].
+priv fn ivecs_fixture() -> Vec<u8> {
+    let w = std.bytes.Writer.new()
+    w.push_u32_le(2u32)
+    w.push_u32_le(7u32)
+    w.push_u32_le(9u32)
+    w.push_u32_le(2u32)
+    w.push_u32_le(3u32)
+    w.push_u32_le(1u32)
+    w.into_vec()
+}
+
+test "datasets read_fvecs reads a two-vector fixture" {
+    let bytes = fvecs_fixture()
+    let d = read_fvecs(bytes.view_of())?
+    assert d.n == 2u64
+    assert d.dim == 3u64
+    assert d.data.len() == 6u64
+    assert d.data[0] == 1.0f32
+    assert d.data[1] == 2.0f32
+    assert d.data[2] == 3.0f32
+    assert d.data[3] == -4.0f32
+    assert d.data[4] == 0.5f32
+    assert d.data[5] == 6.0f32
+}
+
+test "datasets read_fvecs refuses empty, truncated and ragged input" {
+    let bytes = fvecs_fixture()
+    let empty: [u8; 0] = []
+    assert (try read_fvecs(empty)) is .Err(.Empty)
+    let short: [u8; 3] = [3u8, 0u8, 0u8]
+    assert (try read_fvecs(short)) is .Err(.Truncated)
+    let truncated: [u8] = bytes.view_of()[0..bytes.len() - 4u64]
+    assert (try read_fvecs(truncated)) is .Err(.Truncated)
+    let ragged = fvecs_fixture()
+    ragged[16] = 4u8
+    assert (try read_fvecs(ragged.view_of())) is .Err(.Shape)
+    let zero_dim: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+    assert (try read_fvecs(zero_dim)) is .Err(.Shape)
+    let negative_dim: [u8; 4] = [255u8, 255u8, 255u8, 255u8]
+    assert (try read_fvecs(negative_dim)) is .Err(.Shape)
+}
+
+test "datasets read_ivecs reads a two-row fixture and refuses truncation" {
+    let bytes = ivecs_fixture()
+    let t = read_ivecs_table(bytes.view_of())?
+    assert t.rows == 2u64
+    assert t.width == 2u64
+    assert t.data[0] == 7u32
+    assert t.data[1] == 9u32
+    assert t.data[2] == 3u32
+    assert t.data[3] == 1u32
+    let flat = read_ivecs(bytes.view_of())?
+    assert flat.len() == 4u64
+    assert flat[0] == 7u32
+    assert flat[3] == 1u32
+    let truncated: [u8] = bytes.view_of()[0..bytes.len() - 2u64]
+    assert (try read_ivecs_table(truncated)) is .Err(.Truncated)
+    let empty: [u8; 0] = []
+    assert (try read_ivecs(empty)) is .Err(.Empty)
+    let negative = ivecs_fixture()
+    negative[16] = 255u8
+    negative[17] = 255u8
+    negative[18] = 255u8
+    negative[19] = 255u8
+    assert (try read_ivecs_table(negative.view_of())) is .Err(.Shape)
+}
