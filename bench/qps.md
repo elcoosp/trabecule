@@ -117,3 +117,92 @@ Build: `.Blas` `35,737 ms`, `.Simd` `16,664 ms` (**2.1x**).
 
 (Noisy under shared load; the `.Blas` and `.Simd` runs were sequential on the same
 machine.)
+
+## Round 2 — search-loop optimizations and parallel batch query
+
+Measured on 2026-12-26 on the same Mac mini, same differential corpus and build knobs as
+round 1 (`n = 2000`, `dim = 32`, `nq = 100`, `M = 16`, `ef_construction = 100`, L2, `k = 10`,
+SplitMix64 seeds from `bench/export/main.blood`). Baseline is `origin/main` (`aee30bf`,
+v0.4.0); "after" is the same worktree with the search-loop changes below. Both were run
+back-to-back, three alternated rounds each, best-of-7 timed passes per `ef`, so the paired
+ratio is comparable even though the machine was shared (`load average 4-7`).
+
+### What changed (no behaviour change)
+
+- **Direct slot-list scan** in `search_layer` and `greedy`: the inner neighbour loop walks
+  `head0`/`slot_to`/`slot_next` in place instead of copying ids into `sc_id` first.
+- **Hoisted query state and cached slice views**: `metric`, `dim`, `kernel`, vector rows,
+  slot arrays and the visited slice are loaded once per beam call; the `.Simd` kernel calls
+  `distance_simd` directly without constructing the `Result` the `.Blas` path carries.
+- **Combined heap entries**: candidate min-heap and result max-heap store one `Vec<HeapNode>`
+  (`{ id, d }`) instead of two parallel vectors.
+- **`SearchScratch` split**: the visited stamps, heaps and ordering scratch moved into a
+  reusable `SearchScratch` owned by `Hnsw`, read-only `search_core` reads the graph and
+  writes only that scratch. Sequential `search_into` still allocates 0 bytes warm
+  (`@budget(max_heap_allocs: 0)` passes).
+- **Parallel batch API** (`batch.blood`): `Hnsw.search_batch(h, queries, nq, k, ef)` splits
+  `nq` queries into chunks over `std.tasks.Tasks`; each worker owns one `SearchScratch` and
+  reuses it across its chunk. It returns `nq * k` slots in query order (pad sentinel
+  `Hit { id: u64.MAX, score: 0.0 }` when fewer than `k` live nodes exist). Results are
+  byte-identical to the sequential API (`batch_tests.blood`), for `.Simd` and `.Blas`.
+
+### Exact commands
+
+```sh
+# baseline worktree at origin/main; same scratch harness in both trees
+QPS_N=2000 QPS_DIM=32 QPS_NQ=100 QPS_EFC=100 QPS_PASSES=7 \
+  ~/.blood/default/blood test bench/qps_scratch_tests.blood -k qps --show-output --timeout 900
+# run 3x alternating baseline / after, take best QPS per ef
+```
+
+The harness (uncommitted scratch, as in round 1) precomputes the 100 queries, warms up each
+`ef`, measures the whole 100-query batch with one `Timer`, and prints one JSON line per
+`ef` for sequential `search_into` (`kind: search`) and `search_batch`
+(`kind: batch`, with the pool width).
+
+### Paired result (same tree, same load, recall@10 identical)
+
+| ef | recall@10 | QPS before | QPS after | sequential speed-up |
+| ---: | ---: | ---: | ---: | ---: |
+| 16 | 0.901 | 9,811 | 11,805 | 1.20x |
+| 24 | 0.957 | 7,373 | 9,310 | 1.26x |
+| 32 | 0.983 | 5,938 | 7,540 | 1.27x |
+| 40 | 0.991 | 5,124 | 6,581 | 1.28x |
+| 64 | 0.998 | 3,746 | 4,761 | 1.27x |
+
+Recall was identical to the last printed digit at every `ef` before and after, and every
+sequential test/budget/model gate stayed green.
+
+### Parallel batch (`Hnsw.search_batch`, 10 workers)
+
+`sysctl -n hw.ncpu` = 10; `std.tasks.Tasks.width()` reported 10 in the harness.
+
+| ef | recall@10 | QPS sequential (1 thread) | QPS batch (10 workers) | batch vs sequential |
+| ---: | ---: | ---: | ---: | ---: |
+| 16 | 0.901 | 11,805 | 56,620 | 4.8x |
+| 24 | 0.957 | 9,310 | 43,602 | 4.7x |
+| 32 | 0.983 | 7,540 | 35,690 | 4.7x |
+| 40 | 0.991 | 6,581 | 29,249 | 4.4x |
+| 64 | 0.998 | 4,761 | 22,204 | 4.7x |
+
+Batch recall@10 matched the sequential numbers exactly. The ~4.7x on 10 cores is sub-linear
+because of the shared output assembly and per-chunk scratch setup, and because 100 queries
+only make 40 coarse chunks (`qchunk = 3`).
+
+### Remaining ratio to hnswlib / USearch (honest)
+
+`bench/differential.md` measured hnswlib `48,034 QPS` and USearch `46,860 QPS` at recall@10
+`0.994` (`ef = 64`), **single-threaded**, on this corpus. Round 1's `bench/qps.md` already
+noted the BLAS->SIMD kernel change closed the gap from ~21x to roughly 4-5x; round 2's
+measured same-load single-thread points are:
+
+- At recall >= 0.99 (`ef = 40`, recall 0.991): **6,581 QPS** after (was 5,124) — about
+  **7.3x below hnswlib** and **7.1x below USearch** on those earlier, differently-loaded
+  single-thread reference numbers. The remaining gap is the search loop's per-node overhead
+  and the distance-kernel call cost in Blood, not an algorithm difference.
+- The 10-worker `search_batch` point at `ef = 40` is **29,249 QPS**, about 1.6x below
+  hnswlib's single-threaded 48,034. This is a **multi-threaded** number measured against
+  single-threaded hnswlib/USearch figures; hnswlib and USearch multi-threaded search was not
+  re-run here, so it is not an equal-thread comparison and should not be cited as parity.
+- Build time is unchanged in this round (`~4.1-4.6 s` on the loaded machine), still far
+  slower than hnswlib/USearch (~64 ms); parallel batch query does not address build time.

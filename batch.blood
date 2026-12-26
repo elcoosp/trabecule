@@ -1,0 +1,57 @@
+/// Parallel batch query for `Hnsw`: queries are split into chunks over `std.tasks.Tasks`
+/// workers and each worker reuses one private `SearchScratch` for every query in its chunk.
+namespace trabecule
+
+/// One output slot of `Hnsw.search_batch`, with a per-chunk error flag.
+@derive(Copy)
+priv struct BatchSlot {
+    hit: Hit
+    err: u8
+}
+
+/// Runs `nq` queries read from `queries` (row-major `nq * h.dim`) across the task pool and
+/// returns `nq * k` slots in query order: query `q`'s hits (ascending score) occupy
+/// `q*k .. q*k+k`, padded with `Hit { id: u64.MAX, score: 0.0 }` when fewer than `k` live
+/// nodes are available. The index is only read, so every worker shares it.
+pub fn Hnsw.search_batch(h: Hnsw, queries: [f32], nq: u64, k: u64, ef: u64) -> Vec<Hit> needs { std.tasks.Tasks } fails { HnswError } {
+    let dim = h.dim
+    if queries.len() != nq * dim { fail HnswError.DimMismatch { expected: nq * dim, actual: queries.len() } }
+    let total = nq * k
+    let out = Vec.with_capacity(total)
+    if total == 0u64 { return out }
+    let slots = Vec.with_capacity(total)
+    let pad = BatchSlot { hit: Hit { id: std.u64.MAX, score: 0.0f32 }, err: 0u8 }
+    for _ in 0..total { slots.push(pad) }
+    let width = std.tasks.Tasks.width()
+    let want = if width == 0u64 { 1u64 } else { width * 4u64 }
+    let qchunk = if nq < want { 1u64 } else { (nq + want - 1u64) / want }
+    let slot_chunk = qchunk * k
+    std.tasks.par_for_chunks_mut<BatchSlot>(mut slots.view_of_mut(), slot_chunk, { ci: u64, mut part: [BatchSlot] => {
+        let first_q = ci * qchunk
+        let sc = SearchScratch.new()
+        let hits = Vec.with_capacity(k)
+        let qcount = part.len() / k
+        let qi: u64 = 0u64
+        while qi < qcount {
+            let q = first_q + qi
+            if q >= nq { break }
+            let qv = queries[q * dim..q * dim + dim]
+            let r = try h.search_with_scratch(mut sc, qv, k, ef, mut hits)
+            if r.is_ok() {
+                let n = if hits.len() < k { hits.len() } else { k }
+                for j in 0..n {
+                    let at = qi * k + j
+                    part[at].hit = hits[j]
+                }
+            } else {
+                part[qi * k].err = 1u8
+            }
+            qi += 1u64
+        }
+    } })
+    for sl in slots {
+        if sl.err != 0u8 { fail HnswError.Blas }
+    }
+    for sl in slots { out.push(sl.hit) }
+    out
+}

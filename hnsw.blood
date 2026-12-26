@@ -37,6 +37,32 @@ pub enum HnswError {
     Blas
 }
 
+/// One entry of the search heaps: node id plus its distance to the query.
+@derive(Copy)
+priv struct HeapNode {
+    id: u32
+    d: f32
+}
+
+/// Reusable per-query search state: visited stamps, both beam heaps and sort indices.
+/// `Hnsw` owns one for the sequential API; a batch worker owns one per chunk.
+pub struct SearchScratch {
+    priv visits: Vec<u32>
+    priv stamp: u32
+    priv ch: Vec<HeapNode>
+    priv rh: Vec<HeapNode>
+    priv ord: Vec<u32>
+}
+
+/// Fresh, empty per-query scratch (no heap allocation until the first search grows it).
+pub fn SearchScratch.new() -> SearchScratch {
+    SearchScratch { visits: Vec.new(), stamp: 0u32, ch: Vec.new(), rh: Vec.new(), ord: Vec.new() }
+}
+
+priv fn new_search_scratch() -> SearchScratch {
+    SearchScratch.new()
+}
+
 /// The HNSW graph. Fields stay private: `insert`, `search`, `remove` and `validate` are the API.
 pub struct Hnsw {
     priv cfg: Config
@@ -60,15 +86,9 @@ pub struct Hnsw {
     priv slot_next: Vec<u32>
     priv slot_free: Vec<u32>
     priv rng: u64
-    priv visits: Vec<u32>
-    priv stamp: u32
-    priv ch_id: Vec<u32>
-    priv ch_d: Vec<f32>
-    priv rh_id: Vec<u32>
-    priv rh_d: Vec<f32>
+    priv scratch: SearchScratch
     priv sc_id: Vec<u32>
     priv sc_d: Vec<f32>
-    priv ord: Vec<u32>
     priv sel_c: Vec<u32>
     priv sel_d: Vec<f32>
     priv sel_u: Vec<u8>
@@ -114,15 +134,9 @@ pub fn Hnsw.new(cfg: Config) -> Hnsw fails { HnswError } {
         slot_next: Vec.new(),
         slot_free: Vec.new(),
         rng: cfg.seed ^ 0x2545F4914F6CDD1Du64,
-        visits: Vec.new(),
-        stamp: 0u32,
-        ch_id: Vec.new(),
-        ch_d: Vec.new(),
-        rh_id: Vec.new(),
-        rh_d: Vec.new(),
+        scratch: new_search_scratch(),
         sc_id: Vec.new(),
         sc_d: Vec.new(),
-        ord: Vec.new(),
         sel_c: Vec.new(),
         sel_d: Vec.new(),
         sel_u: Vec.new(),
@@ -290,19 +304,19 @@ priv fn dist_pair(h: Hnsw, a: u32, b: u32) -> f32 needs { blas.Blas } fails { Hn
 }
 
 /// Bumps the visit stamp and zeroes it after `u32.MAX` uses.
-priv fn next_stamp(mut h: Hnsw) -> u32 {
-    if h.stamp == 4294967294u32 {
-        for x in mut h.visits { x = 0u32 }
-        h.stamp = 0u32
+priv fn next_stamp(mut sc: SearchScratch) -> u32 {
+    if sc.stamp == 4294967294u32 {
+        for x in mut sc.visits { x = 0u32 }
+        sc.stamp = 0u32
     }
-    h.stamp += 1u32
-    h.stamp
+    sc.stamp += 1u32
+    sc.stamp
 }
 
-priv fn visit_ensure(mut h: Hnsw, n: u64) {
-    if n > h.visits.len() {
-        h.visits.reserve(n - h.visits.len())
-        while h.visits.len() < n { h.visits.push(0u32) }
+priv fn visit_ensure(mut sc: SearchScratch, n: u64) {
+    if n > sc.visits.len() {
+        sc.visits.reserve(n - sc.visits.len())
+        while sc.visits.len() < n { sc.visits.push(0u32) }
     }
 }
 
@@ -371,115 +385,110 @@ priv fn select_heuristic(mut h: Hnsw, base_node: u32, max: u64, cached: bool) ne
     }
 }
 
-priv fn heap_push_min(mut ids: Vec<u32>, mut ds: Vec<f32>, id: u32, d: f32) {
-    ids.push(id)
-    ds.push(d)
-    let i = ids.len() - 1u64
-    sift_up_min(mut ids, mut ds, i)
-}
-
-priv fn sift_up_min(mut ids: Vec<u32>, mut ds: Vec<f32>, at: u64) {
-    let i = at
+priv fn heap_push_min(mut hp: Vec<HeapNode>, id: u32, d: f32) {
+    hp.push(HeapNode { id: id, d: d })
+    let i = hp.len() - 1u64
     while i > 0u64 {
         let p = (i - 1u64) / 2u64
-        if ds[p] <= ds[i] { break }
-        let ti = ids[p]
-        ids[p] = ids[i]
-        ids[i] = ti
-        let td = ds[p]
-        ds[p] = ds[i]
-        ds[i] = td
+        if hp[p].d <= hp[i].d { break }
+        let t = hp[p]
+        hp[p] = hp[i]
+        hp[i] = t
         i = p
     }
 }
 
-priv fn heap_push_max(mut ids: Vec<u32>, mut ds: Vec<f32>, id: u32, d: f32) {
-    ids.push(id)
-    ds.push(d)
-    let i = ids.len() - 1u64
-    let at = i
+priv fn heap_push_max(mut hp: Vec<HeapNode>, id: u32, d: f32) {
+    hp.push(HeapNode { id: id, d: d })
+    let at = hp.len() - 1u64
     while at > 0u64 {
         let p = (at - 1u64) / 2u64
-        if ds[p] >= ds[at] { break }
-        let ti = ids[p]
-        ids[p] = ids[at]
-        ids[at] = ti
-        let td = ds[p]
-        ds[p] = ds[at]
-        ds[at] = td
+        if hp[p].d >= hp[at].d { break }
+        let t = hp[p]
+        hp[p] = hp[at]
+        hp[at] = t
         at = p
     }
 }
 
-/// Pops the min-distance pair from a min-heap; returns `(id, dist)`.
-priv fn heap_pop_min(mut ids: Vec<u32>, mut ds: Vec<f32>) -> (u32, f32) {
-    let out_id = ids[0]
-    let out_d = ds[0]
-    let last = ids.len() - 1u64
-    ids[0] = ids[last]
-    ds[0] = ds[last]
-    ids.pop() ?? 0u32
-    ds.pop() ?? 0.0f32
-    let n = ids.len()
+/// Pops the min-distance entry from a min-heap.
+priv fn heap_pop_min(mut hp: Vec<HeapNode>) -> HeapNode {
+    let out = hp[0]
+    let last = hp.len() - 1u64
+    hp[0] = hp[last]
+    hp.pop() ?? out
+    let n = hp.len()
     let at: u64 = 0
     while n > 0u64 {
         let l = 2u64 * at + 1u64
         if l >= n { break }
         let r = l + 1u64
         let m = l
-        if r < n && ds[r] < ds[l] { m = r }
-        if ds[at] <= ds[m] { break }
-        let ti = ids[at]
-        ids[at] = ids[m]
-        ids[m] = ti
-        let td = ds[at]
-        ds[at] = ds[m]
-        ds[m] = td
+        if r < n && hp[r].d < hp[l].d { m = r }
+        if hp[at].d <= hp[m].d { break }
+        let t = hp[at]
+        hp[at] = hp[m]
+        hp[m] = t
         at = m
     }
-    (out_id, out_d)
+    out
 }
 
 /// Replaces the max-heap root (the worst result) with `(id, d)` and re-heapifies down.
-priv fn heap_replace_max(mut ids: Vec<u32>, mut ds: Vec<f32>, id: u32, d: f32) {
-    ids[0] = id
-    ds[0] = d
-    let n = ids.len()
+priv fn heap_replace_max(mut hp: Vec<HeapNode>, id: u32, d: f32) {
+    hp[0] = HeapNode { id: id, d: d }
+    let n = hp.len()
     let at: u64 = 0
     while n > 0u64 {
         let l = 2u64 * at + 1u64
         if l >= n { break }
         let r = l + 1u64
         let m = l
-        if r < n && ds[r] > ds[l] { m = r }
-        if ds[at] >= ds[m] { break }
-        let ti = ids[at]
-        ids[at] = ids[m]
-        ids[m] = ti
-        let td = ds[at]
-        ds[at] = ds[m]
-        ds[m] = td
+        if r < n && hp[r].d > hp[l].d { m = r }
+        if hp[at].d >= hp[m].d { break }
+        let t = hp[at]
+        hp[at] = hp[m]
+        hp[m] = t
         at = m
     }
 }
 
 /// Greedy ef-1 descent: repeatedly move to a closer neighbour until none is closer.
-priv fn greedy(mut h: Hnsw, q: [f32], start: u32, layer: u64) -> u32 needs { blas.Blas } fails { HnswError } {
+priv fn greedy(h: Hnsw, q: [f32], start: u32, layer: u64) -> u32 needs { blas.Blas } fails { HnswError } {
     let cur = start
     let cur_d = dist_node(h, q, cur)?
+    let simd = h.kernel == .Simd
+    let metric = h.metric
+    let dim = h.dim
+    let vecs = h.vectors.view_of()
+    let tos = h.slot_to.view_of()
+    let nxs = h.slot_next.view_of()
+    let heads0 = h.head0.view_of()
+    let levels = h.levels.view_of()
+    let upb = h.up_base.view_of()
+    let uph = h.up_heads.view_of()
     loop (moved: bool = true) {
         if !moved { break cur }
-        load_list(mut h, cur, layer)
-        let deg = h.sc_id.len()
         let best = cur
         let best_d = cur_d
-        for i in 0..deg {
-            let nb = h.sc_id[i]
-            let d = dist_node(h, q, nb)?
+        let s0 = if layer == 0u64 {
+            heads0[cur.to_u64()]
+        } else if layer > levels[cur.to_u64()].to_u64() || upb[cur.to_u64()] == NONE {
+            NONE
+        } else {
+            uph[upb[cur.to_u64()].to_u64() + layer - 1u64]
+        }
+        let s = s0
+        while s != NONE {
+            let nb = tos[s.to_u64()]
+            let base = nb.to_u64() * dim
+            let row = vecs[base..base + dim]
+            let d = if simd { distance_simd(metric, q, row) } else { distance(metric, q, row) catch { _ => fail HnswError.Blas } }
             if d < best_d {
                 best_d = d
                 best = nb
             }
+            s = nxs[s.to_u64()]
         }
         if best == cur { continue(false) }
         cur = best
@@ -488,41 +497,65 @@ priv fn greedy(mut h: Hnsw, q: [f32], start: u32, layer: u64) -> u32 needs { bla
     }
 }
 
-/// Base-layer / intermediate-layer beam search. Leaves the `<= ef` best candidates in
-/// `h.rh_id`/`h.rh_d` (a max-heap: index 0 is the worst kept candidate).
+/// Base-layer / intermediate-layer beam search using the index-owned scratch.
 priv fn search_layer(mut h: Hnsw, q: [f32], ep: u32, ep_d: f32, ef: u64, layer: u64) needs { blas.Blas } fails { HnswError } {
-    let st = next_stamp(mut h)
-    h.visits[ep.to_u64()] = st
-    h.ch_id.clear()
-    h.ch_d.clear()
-    h.rh_id.clear()
-    h.rh_d.clear()
-    heap_push_min(mut h.ch_id, mut h.ch_d, ep, ep_d)
-    heap_push_max(mut h.rh_id, mut h.rh_d, ep, ep_d)
-    while h.ch_id.len() > 0u64 {
-        let popped = heap_pop_min(mut h.ch_id, mut h.ch_d)
-        let c = popped.0
-        let dc = popped.1
-        if h.rh_id.len() >= ef && dc > h.rh_d[0] { break }
-        load_list(mut h, c, layer)
-        let deg = h.sc_id.len()
-        let i: u64 = 0
-        while i < deg {
-            let nb = h.sc_id[i]
-            if h.visits[nb.to_u64()] != st {
-                h.visits[nb.to_u64()] = st
-                let d = dist_node(h, q, nb)?
-                let worst = h.rh_d[0]
-                if h.rh_id.len() < ef || d < worst {
-                    heap_push_min(mut h.ch_id, mut h.ch_d, nb, d)
-                    if h.rh_id.len() < ef {
-                        heap_push_max(mut h.rh_id, mut h.rh_d, nb, d)
+    let sc = std.mem.replace<SearchScratch>(mut h.scratch, new_search_scratch())
+    let rr = try search_layer_sc(h, mut sc, q, ep, ep_d, ef, layer)
+    h.scratch = sc
+    rr?
+}
+
+/// Base-layer / intermediate-layer beam search. Leaves the `<= ef` best candidates in
+/// `sc.rh` (a max-heap: index 0 is the worst kept candidate).
+priv fn search_layer_sc(h: Hnsw, mut sc: SearchScratch, q: [f32], ep: u32, ep_d: f32, ef: u64, layer: u64) needs { blas.Blas } fails { HnswError } {
+    let st = next_stamp(mut sc)
+    sc.visits[ep.to_u64()] = st
+    sc.ch.clear()
+    sc.rh.clear()
+    heap_push_min(mut sc.ch, ep, ep_d)
+    heap_push_max(mut sc.rh, ep, ep_d)
+    let simd = h.kernel == .Simd
+    let metric = h.metric
+    let dim = h.dim
+    let vecs = h.vectors.view_of()
+    let tos = h.slot_to.view_of()
+    let nxs = h.slot_next.view_of()
+    let heads0 = h.head0.view_of()
+    let levels = h.levels.view_of()
+    let upb = h.up_base.view_of()
+    let uph = h.up_heads.view_of()
+    let vis = sc.visits.items.slice_mut(0u64, sc.visits.len())
+    while sc.ch.len() > 0u64 {
+        let popped = heap_pop_min(mut sc.ch)
+        let c = popped.id
+        let dc = popped.d
+        if sc.rh.len() >= ef && dc > sc.rh[0].d { break }
+        let s = if layer == 0u64 {
+            heads0[c.to_u64()]
+        } else if layer > levels[c.to_u64()].to_u64() || upb[c.to_u64()] == NONE {
+            NONE
+        } else {
+            uph[upb[c.to_u64()].to_u64() + layer - 1u64]
+        }
+        while s != NONE {
+            let nb = tos[s.to_u64()]
+            let nbi = nb.to_u64()
+            if vis[nbi] != st {
+                vis[nbi] = st
+                let base = nbi * dim
+                let row = vecs[base..base + dim]
+                let d = if simd { distance_simd(metric, q, row) } else { distance(metric, q, row) catch { _ => fail HnswError.Blas } }
+                let worst = sc.rh[0].d
+                if sc.rh.len() < ef || d < worst {
+                    heap_push_min(mut sc.ch, nb, d)
+                    if sc.rh.len() < ef {
+                        heap_push_max(mut sc.rh, nb, d)
                     } else {
-                        heap_replace_max(mut h.rh_id, mut h.rh_d, nb, d)
+                        heap_replace_max(mut sc.rh, nb, d)
                     }
                 }
             }
-            i += 1u64
+            s = nxs[s.to_u64()]
         }
     }
 }
@@ -543,7 +576,7 @@ pub fn Hnsw.insert(mut h: Hnsw, id: u64, v: [f32]) -> u64 fails { HnswError } {
             h.up_base[n.to_u64()] = h.up_heads.len().to_u32()
             for _ in 0..lv { h.up_heads.push(NONE) }
         }
-        visit_ensure(mut h, n.to_u64() + 1u64)
+        visit_ensure(mut h.scratch, n.to_u64() + 1u64)
         if h.entry is .None {
             h.entry = .Some(n)
             h.max_level = lv
@@ -553,7 +586,7 @@ pub fn Hnsw.insert(mut h: Hnsw, id: u64, v: [f32]) -> u64 fails { HnswError } {
         let ep = ep_start
         let layer = h.max_level
         while layer > lv {
-            ep = greedy(mut h, v, ep, layer) catch { _ => fail HnswError.Blas }
+            ep = greedy(h, v, ep, layer) catch { _ => fail HnswError.Blas }
             layer -= 1u64
         }
         let cur = ep
@@ -561,11 +594,11 @@ pub fn Hnsw.insert(mut h: Hnsw, id: u64, v: [f32]) -> u64 fails { HnswError } {
         let top = if lv < h.max_level { lv } else { h.max_level }
         loop (l: u64 = top) {
             search_layer(mut h, v, cur, cur_d, h.ef_construction, l) catch { _ => fail HnswError.Blas }
-            let cand_n = h.rh_id.len()
+            let cand_n = h.scratch.rh.len()
             h.sel_c.clear()
             h.sel_d.clear()
-            for i in 0..cand_n { h.sel_c.push(h.rh_id[i]) }
-            for i in 0..cand_n { h.sel_d.push(h.rh_d[i]) }
+            for i in 0..cand_n { h.sel_c.push(h.scratch.rh[i].id) }
+            for i in 0..cand_n { h.sel_d.push(h.scratch.rh[i].d) }
             let cap = if l == 0u64 { h.max_m0 } else { h.m }
             select_heuristic(mut h, n, cap, true) catch { _ => fail HnswError.Blas }
             h.chosen.clear()
@@ -610,49 +643,74 @@ pub fn Hnsw.search(mut h: Hnsw, query: [f32], k: u64, ef: u64) -> Vec<Hit> fails
 }
 
 /// [[Hnsw.search]] writing into a caller-owned buffer (`out` is cleared first). With `out`
-/// pre-sized and a warm index, no heap allocation happens: the visited set, both heaps, the
-/// neighbour scratch and the ordering scratch all live on the index and are reused.
+/// pre-sized and a warm index, no heap allocation happens: the visited set, both heaps and
+/// the ordering scratch live in `h.scratch` and are reused.
 pub fn Hnsw.search_into(mut h: Hnsw, query: [f32], k: u64, ef: u64, mut out: Vec<Hit>) fails { HnswError } {
     out.clear()
     if query.len() != h.dim { fail HnswError.DimMismatch { expected: h.dim, actual: query.len() } }
     if k == 0u64 { return }
     provide { blas.Ref } {
-        let ep0 = h.entry ?? 4294967295u32
-        if ep0 == 4294967295u32 { return }
-        let ep = ep0
-        let layer = h.max_level
-        while layer > 0u64 {
-            ep = greedy(mut h, query, ep, layer) catch { _ => fail HnswError.Blas }
-            layer -= 1u64
-        }
-        let ef_eff = if ef < k { k } else { ef }
-        let ep_d = dist_node(h, query, ep) catch { _ => fail HnswError.Blas }
-        search_layer(mut h, query, ep, ep_d, ef_eff, 0u64) catch { _ => fail HnswError.Blas }
-        let found = h.rh_id.len()
-        h.ord.clear()
-        for i in 0..found { h.ord.push(i.to_u32()) }
-        let a: u64 = 1u64
-        while a < found {
-            let key = h.ord[a]
-            let b = a
-            while b > 0u64 && h.rh_d[h.ord[b - 1u64].to_u64()] > h.rh_d[key.to_u64()] {
-                h.ord[b] = h.ord[b - 1u64]
-                b -= 1u64
-            }
-            h.ord[b] = key
-            a += 1u64
-        }
-        let taken: u64 = 0u64
-        let i: u64 = 0u64
-        while i < found && taken < k {
-            let node = h.rh_id[h.ord[i].to_u64()]
-            if h.deleted[node.to_u64()] == 0u8 {
-                out.push(Hit { id: h.ids[node.to_u64()], score: h.rh_d[h.ord[i].to_u64()] })
-                taken += 1u64
-            }
-            i += 1u64
-        }
+        let sc = std.mem.replace<SearchScratch>(mut h.scratch, new_search_scratch())
+        let rr = try search_core(h, mut sc, query, k, ef, mut out)
+        h.scratch = sc
+        rr?
     }
+    ()
+}
+
+/// Search core shared by `search_into` and the parallel batch API: greedy descent through the
+/// upper layers, then a layer-0 beam into caller scratch `sc`. Reads `h` only.
+priv fn search_core(h: Hnsw, mut sc: SearchScratch, query: [f32], k: u64, ef: u64, mut out: Vec<Hit>) needs { blas.Blas } fails { HnswError } {
+    out.clear()
+    if query.len() != h.dim { fail HnswError.DimMismatch { expected: h.dim, actual: query.len() } }
+    if k == 0u64 { return }
+    let ep0 = h.entry ?? NONE
+    if ep0 == NONE { return }
+    let ep = ep0
+    let layer = h.max_level
+    let cur_ep = ep
+    let l = layer
+    while l > 0u64 {
+        cur_ep = greedy(h, query, cur_ep, l)?
+        l -= 1u64
+    }
+    let ef_eff = if ef < k { k } else { ef }
+    let ep_d = dist_node(h, query, cur_ep)?
+    search_layer_sc(h, mut sc, query, cur_ep, ep_d, ef_eff, 0u64)?
+    let found = sc.rh.len()
+    sc.ord.clear()
+    for i in 0..found { sc.ord.push(i.to_u32()) }
+    let a: u64 = 1u64
+    while a < found {
+        let key = sc.ord[a]
+        let b = a
+        while b > 0u64 && sc.rh[sc.ord[b - 1u64].to_u64()].d > sc.rh[key.to_u64()].d {
+            sc.ord[b] = sc.ord[b - 1u64]
+            b -= 1u64
+        }
+        sc.ord[b] = key
+        a += 1u64
+    }
+    let taken: u64 = 0u64
+    let i: u64 = 0u64
+    while i < found && taken < k {
+        let node = sc.rh[sc.ord[i].to_u64()].id
+        if h.deleted[node.to_u64()] == 0u8 {
+            out.push(Hit { id: h.ids[node.to_u64()], score: sc.rh[sc.ord[i].to_u64()].d })
+            taken += 1u64
+        }
+        i += 1u64
+    }
+}
+
+/// Searches `query` into `out` using caller-owned scratch, reading `h` only. This is the
+/// worker-safe entry point the parallel batch API calls with one scratch per worker.
+pub fn Hnsw.search_with_scratch(h: Hnsw, mut sc: SearchScratch, query: [f32], k: u64, ef: u64, mut out: Vec<Hit>) fails { HnswError } {
+    visit_ensure(mut sc, h.ids.len())
+    provide { blas.Ref } {
+        search_core(h, mut sc, query, k, ef, mut out)?
+    }
+    ()
 }
 
 /// Soft-deletes every node carrying caller `id`; returns how many were tombstoned.

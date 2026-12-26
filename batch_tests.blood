@@ -1,0 +1,71 @@
+/// Parallel batch query: correctness against the sequential API and refusal paths.
+namespace trabecule
+
+@overflow(wrap)
+priv fn btest_vec(seed: u64, dim: u64) -> Vec<f32> {
+    let v = Vec.with_capacity(dim)
+    let s = seed * 6364136223846793005u64 + 1442695040888963407u64
+    for _ in 0..dim {
+        s = s * 6364136223846793005u64 + 1442695040888963407u64
+        v.push((s >> 40u64).to_f32() / 16777216.0f32)
+    }
+    v
+}
+
+test "search_batch matches sequential search for every query" {
+    provide { std.tasks.PoolTasks } {
+        let dim: u64 = 16u64
+        let n: u64 = 120u64
+        let nq: u64 = 5u64
+        let k: u64 = 5u64
+        let ef: u64 = 32u64
+        let idx = Hnsw.new(Config { dim: dim, m: 8u64, ef_construction: 64u64, seed: 13u64 })?
+        for i in 0..n {
+            let v = btest_vec(i + 1u64, dim)
+            idx.insert(i, v.view_of())?
+        }
+        let queries = Vec.with_capacity(nq * dim)
+        for q in 0..nq {
+            let qv = btest_vec(5000u64 + q, dim)
+            for x in qv { queries.push(x) }
+        }
+        let got = idx.search_batch(queries.view_of(), nq, k, ef)?
+        assert got.len() == nq * k
+        let qall = queries.view_of()
+        for q in 0..nq {
+            let qv = qall[q * dim..q * dim + dim]
+            let want = idx.search(qv, k, ef)?
+            assert want.len() == k
+            for j in 0..k {
+                assert got[q * k + j].id == want[j].id
+                assert got[q * k + j].score == want[j].score
+            }
+            let truth = idx.brute_force(qv, k)?
+            assert recall_at(want.view_of(), truth.view_of()) >= 0.9f64
+        }
+    }
+}
+
+test "search_batch serves the blas kernel and refuses a bad shape" {
+    provide { std.tasks.PoolTasks } {
+        let dim: u64 = 8u64
+        let idx = Hnsw.new(Config { dim: dim, m: 4u64, ef_construction: 32u64, seed: 21u64, kernel: .Blas })?
+        for i in 0..60u64 {
+            let v = btest_vec(i + 100u64, dim)
+            idx.insert(i, v.view_of())?
+        }
+        let queries = Vec.with_capacity(2u64 * dim)
+        for q in 0..2u64 {
+            let qv = btest_vec(7000u64 + q, dim)
+            for x in qv { queries.push(x) }
+        }
+        let got = idx.search_batch(queries.view_of(), 2u64, 3u64, 16u64)?
+        assert got.len() == 6u64
+        let single = idx.search(queries.view_of()[0..dim], 3u64, 16u64)?
+        for j in 0..3u64 { assert got[j].id == single[j].id }
+        let bad: [f32; 5] = [0.0, 0.0, 0.0, 0.0, 0.0]
+        assert (try idx.search_batch(bad, 2u64, 1u64, 8u64)).is_err()
+        let empty = queries.view_of()[0..0]
+        assert idx.search_batch(empty, 0u64, 3u64, 8u64)?.len() == 0u64
+    }
+}
