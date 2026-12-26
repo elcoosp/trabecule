@@ -1,86 +1,187 @@
-# trabecule
+<div align="center">
+  <img src="https://cdn.jsdelivr.net/gh/elcoosp/trabecule@main/docs/logo.png" alt="trabecule logo" width="300"/>
+  <p>
+    <strong>An approximate nearest neighbour index in pure Blood: HNSW over BLAS distances, graph invariants proved in-language, no GC and no <code>unsafe</code>.</strong><br/>
+    trabecule implements HNSW (the hnswlib algorithm) on flat SoA buffers, IVF and product quantization on <code>pkg/kmeans</code>, and filtered search with ColBERT MaxSim rerank. Distances go through the real <code>blas.Blas</code> contract, SIMD kernels use <code>std.simd</code>, and the HNSW link-degree invariant is proved exhaustively with <code>pkg/verify</code> — with a mutation gate that catches a removed guard. It targets Blood developers who need vectors searchable on a laptop, a server or a browser tab: a warm search allocates zero heap bytes and a 59 KB wasm build runs in one HTML page.
+  </p>
+  <p>
+    <a href="https://github.com/elcoosp/trabecule/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/elcoosp/trabecule/ci.yml?style=flat-square&label=ci" alt="CI status"/></a>
+    <a href="https://github.com/elcoosp/trabecule/releases/tag/v0.3.0"><img src="https://img.shields.io/badge/version-0.3.0-blue?style=flat-square" alt="Version 0.3.0"/></a>
+    <a href="https://github.com/elcoosp/trabecule/blob/main/package.blood"><img src="https://img.shields.io/badge/blood-0.0.23-7c3aed?style=flat-square" alt="Blood 0.0.23"/></a>
+    <a href="https://github.com/elcoosp/trabecule/blob/main/STATUS.md"><img src="https://img.shields.io/badge/tests-57%20passing-brightgreen?style=flat-square" alt="57 tests passing"/></a>
+    <a href="https://github.com/elcoosp/trabecule/blob/main/CLAIMS.md"><img src="https://img.shields.io/badge/unsafe-0-brightgreen?style=flat-square" alt="Zero unsafe"/></a>
+    <a href="https://github.com/elcoosp/trabecule/blob/main/LICENSE-APACHE"><img src="https://img.shields.io/github/license/elcoosp/trabecule?style=flat-square" alt="License"/></a>
+  </p>
+  <p>
+    <a href="#quickstart">Quickstart</a> •
+    <a href="#usage">Usage</a> •
+    <a href="#benchmarks">Benchmarks</a> •
+    <a href="#status">Status</a> •
+    <a href="ARCHITECTURE.md">Architecture</a> •
+    <a href="CLAIMS.md">Claims</a>
+  </p>
+</div>
 
-**The first ANN index whose graph invariants are model-checked in-language** (`pkg/verify`),
-**no GC, no `unsafe`, distances on BLAS (`blas.Blas`), SIMD on `std.simd`, IVF on `pkg/kmeans`.**
+## Quickstart
+
+Requires Blood 0.0.23 and Clang 16+. Add the package to `package.blood`:
 
 ```blood
-let idx = trabecule.Hnsw.new(dim: 384, metric: .Cosine, m: 16, ef_construction: 200)
-for v in embeddings { idx.insert(v.id, v.vec)? }
-let hits = idx.search(query, k: 10, ef: 64)?   // Vec<Hit { id, score }>
+Package {
+    name: "app"
+    entry: "app.main"
+    deps: [Dep { name: "trabecule", source: .Git { url: "https://github.com/elcoosp/trabecule", tag: "v0.3.0" } }]
+    grants: [Grant { via: ["trabecule", "kmeans"], caps: [.Scheduler] }]
+}
 ```
 
-That is the whole quick-start: five lines, no effect wiring (the index provides `blas.Ref`
-itself), no `unsafe`, no FFI, no garbage collector. The `dx:` test in
-[hnsw_tests.blood](hnsw_tests.blood) keeps this snippet compiling.
+Then index three vectors and search:
 
-## What ships today (v0.1.0)
+```blood
+namespace app
 
-| Piece | File | What it is |
-| --- | --- | --- |
-| HNSW | [hnsw.blood](hnsw.blood) | hnswlib algorithm on flat SoA buffers + slot arena: geometric levels, greedy descent, `ef` beam, heuristic neighbour selection with backfill, mutual links + pruning, tombstones, zero-alloc warm search, `validate()` |
-| Distance | [metric.blood](metric.blood) | L2 / inner product / cosine over `blas.Blas` (`sdot`, `snrm2`) + `std.simd.f32x8` kernels |
-| SQ8 | [quant.blood](quant.blood) | per-dimension affine `i8` codec (1 byte/dim, 4x smaller) + exact rerank |
-| IVF | [ivf.blood](ivf.blood) | `pkg/kmeans` centroids, flat inverted lists, `nprobe` search |
-| Store | [store.blood](store.blood) | `TRAB v1` snapshot, BLAKE3 content address, deterministic rebuild |
-| Proofs | [verify_model_tests.blood](verify_model_tests.blood) | `pkg/verify` exhaustive proof of the link-degree invariant + caught mutant |
-| PQ | [pq.blood](pq.blood) | product quantization on `pkg/kmeans`, ADC distance tables, rerank |
-| Filter | [filter.blood](filter.blood) | allow-list filtered traversal, tag filter, RRF hybrid fusion, ColBERT MaxSim |
-| Loaders | [loaders.blood](loaders.blood) | `pkg/gguf` f32 tensors, `pkg/arrow` float columns, mmap snapshots |
-| WASM | [wasm/README.md](wasm/README.md) | 30 KB wasm32-wasip1 search probe (Node WASI exit 0) |
-| Ledger | [obs.blood](obs.blood), [bench/run.blood](bench/run.blood) | typed ledger rows, percentile/recall/SLO, bench entry writing `bench/ledger.jsonl` |
-| Datasets | [datasets.blood](datasets.blood) | `.fvecs` / `.ivecs` loaders for SIFT-format corpora |
-| Browser demo | [web/index.html](web/index.html) | self-contained page with an embedded 59.5 KB wasm32-wasip1 HNSW search binary |
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, trabecule.HnswError } {
+    let idx = trabecule.Hnsw.new(dim: 4u64, metric: .L2, m: 4u64, ef_construction: 32u64)?
+    idx.insert(1u64, [0.0, 0.0, 0.0, 0.0])?
+    idx.insert(2u64, [1.0, 0.0, 0.0, 0.0])?
+    idx.insert(3u64, [0.0, 1.0, 0.0, 0.0])?
+    let hits = idx.search([0.9, 0.1, 0.0, 0.0], 2u64, 8u64)?
+    for h in hits { std.sys.Stdio.write_out("${h.id} ${h.score}\n")? }
+    std.sys.Stdio.write_out("unreachable=${idx.validate().unreachable}\n")?
+}
+```
 
-Not shipped yet, and never claimed: SIFT1M numbers, QPS parity with C++ SIMD libraries, OPQ,
-parallel build. See [ROADMAP.md](ROADMAP.md) and [STATUS.md](STATUS.md).
+Run it with `blood run app.main`. Expected output:
 
-## Use it
+```text
+2 0.020000005
+1 0.81999993
+unreachable=0
+```
+
+`Hnsw.new` takes named arguments that fill the `Config` struct (`dim`, `metric`, `m`, `ef_construction`, `seed`). The index provides `blas.Ref` internally, so no effect wiring is needed.
+
+## Features
+
+- **Allocation-free warm search.** `Hnsw.search_into` reuses one stamp array, both heaps, and the neighbour and ordering scratch; a test wraps it in `@budget(max_heap_allocs: 0)`.
+- **Invariants you can check and prove.** `Hnsw.validate()` checks degree bounds (`2M` on layer 0, `M` above), level consistency, the entry point at `max_level` and reachability of every live node. `verify_model_tests.blood` proves the link-degree rule exhaustively with `pkg/verify` (`Proof.Proved`) and uses `verify.breaks` to prove the test catches a mutant that drops the guard.
+- **Distances on the real BLAS contract.** Every L2 / inner-product / cosine comparison calls `blas.Blas` (`sdot`, `snrm2`) via `blas.Ref`; `std.simd.f32x8` kernels sit beside it in `metric.blood` and are checked against the BLAS reference in tests.
+- **Compression that is measured.** SQ8 stores one byte per dimension (4x smaller than `f32`); product quantization stores 8 bytes for a 32-dim vector with ADC recall@10 0.86 and 1.00 after reranking the top 50; IVFPQ keeps residual codes in flat inverted lists.
+- **Filtered search and late interaction.** Allow-list predicates with tag filters (`Allow.from_tags`), `Hnsw.search_filtered` traversal, RRF fusion of dense and sparse lists, and ColBERT MaxSim reranking.
+- **Persistence and ingest.** `TRAB v1` snapshots carry a BLAKE3 digest and rebuild to byte-identical bytes; `gguf_matrix` and `arrow_vectors` read f32 tensors and float columns through `pkg/gguf` / `pkg/arrow`; `map_bytes` / `load_mapped` use `std.ReadMap`; `.fvecs` / `.ivecs` readers handle SIFT-format datasets.
+- **Runs in a browser tab.** `web/index.html` embeds a 59,553-byte `wasm32-wasip1` binary and a minimal WASI shim; the HNSW search executes on-device and was verified under Node and headless Chrome.
+
+## How it works
+
+```mermaid
+flowchart LR
+    data[fvecs / f32 rows] --> hnsw[trabecule.hnsw]
+    data --> ivf[trabecule.ivf]
+    data --> pq[trabecule.pq]
+    hnsw --> metric[trabecule.metric]
+    ivf --> metric
+    metric --> blas[blas.Blas · blas.Ref]
+    metric --> simd[std.simd f32x8]
+    hnsw --> filter[trabecule.filter]
+    ivf --> kmeans[pkg.kmeans]
+    pq --> kmeans
+    hnsw --> store[trabecule.store]
+    store --> blake3[std.hash.blake3]
+    hnsw --> verify[pkg.verify model]
+```
+
+The HNSW graph keeps vectors in one row-major `Vec<f32>`, levels in a `Vec<u8>`, and every node-layer adjacency list as a singly linked list in a recycled slot arena (`slot_to`, `slot_next`, `slot_free`). Insertion draws geometric levels from a seeded SplitMix64 stream, descends greedily, runs a beam of `ef_construction` at each layer, selects neighbours with hnswlib's heuristic plus backfill, and prunes back-links to `2M` / `M`. Deletion sets tombstones; searches skip them and the graph stays navigable. Details, the snapshot byte layout and the module map are in [ARCHITECTURE.md](ARCHITECTURE.md).
+
+## Usage
+
+### Filtered search
+
+```blood
+let allow = trabecule.Allow.from_tags(idx, tags, 0b100u64)
+let mut out = Vec.with_capacity(10u64)
+idx.search_filtered(query, 10u64, 64u64, allow, mut out)?
+```
+
+`Hnsw.search_filtered_scan` is the exact filtered oracle for recall measurements. For hybrid retrieval, `rrf_fuse(dense_hits, sparse_ids, sparse_scores, k, rrf_k)` blends a dense ranking with a sparse one by reciprocal rank; `maxsim` and `rerank_maxsim` implement ColBERT late interaction.
+
+### Quantization, IVF, persistence
+
+```blood
+let codec = trabecule.Scalar8.fit(data, rows, dim)?
+let pq = trabecule.Pq.fit(data, rows, dim, 8u64, 8u64)          // 8 subspaces, 8-bit codes
+let ivf = trabecule.Ivf.build(data, ids, trabecule.IvfConfig { dim: dim, nlist: 16u64, nprobe: 4u64 })?
+let snap = idx.to_bytes()
+let back = trabecule.Hnsw.from_bytes(snap.view_of())?
+```
+
+`Ivf.build`, `Pq.fit` and `IvfPq.build` come from `pkg/kmeans` and run on `std.tasks.Tasks`; provide `std.tasks.PoolTasks` and give the caller the `.Scheduler` capability.
+
+### Datasets and benchmarks
 
 ```sh
-export PATH="$HOME/.blood/bin:$PATH"
-blood pkg add github:elcoosp/trabecule@v0.1.0   # or clone and depend by path
-blood test      # full suite, ~1 min native
-blood check && blood lint .     # finish gate
-blood test ledger_tests.blood -k ledger --show-output   # measured recall/QPS ledger
+blood test                              # 57 tests
+blood run main                          # bench/run.blood: writes bench/ledger.jsonl
+TRABECULE_SIFT_DIR=/tmp/siftsmall blood test bench/sift_tests.blood -k sift --show-output
 ```
 
-Manifest: `Dep { name: "trabecule", source: .Git { url: "https://github.com/elcoosp/trabecule", tag: "v0.1.0" } }`.
-Requires Blood `0.0.23` and Clang 16+.
+`datasets.blood` reads SIFT-format `.fvecs` and `.ivecs` files (`read_fvecs`, `read_ivecs_table`, `read_ivecs`).
 
-## Measured (not aspirational)
+## Benchmarks
 
-On a Mac mini (macOS arm64), 800 x 16 seeded vectors, 20 queries, k=10, `blas.Ref`:
+Measured on a Mac mini (macOS arm64), Blood 0.0.23, native engine, `blas.Ref` distances. Every number below comes from a file in [`bench/`](bench/) with its commands and parameters.
+
+Real **siftsmall** (10,000 x 128, L2, `M=16`, `efConstruction=200`, 100 queries, `k=10`) — [bench/sift.md](bench/sift.md):
 
 | ef | recall@10 | QPS |
-| --- | --- | --- |
-| 16 | 1.000 | 3064 |
-| 32 | 1.000 | 2250 |
-| 64 | 1.000 | 1399 |
+| ---: | ---: | ---: |
+| 16 | 0.987 | 947 |
+| 32 | 1.000 | 300 |
+| 64 | 1.000 | 195 |
+| 128 | 1.000 | 120 |
 
-Raw lines: [bench/ledger.jsonl](bench/ledger.jsonl). Every claim and its evidence:
-[CLAIMS.md](CLAIMS.md).
+Build: 500.9 s for 10,000 vectors, `unreachable = 0`.
 
-Real **siftsmall** (10k x 128, L2, M=16, efConstruction=200, 100 queries): recall@10 **1.000**
-at ef 32 and above (0.987 at ef 16), build 500.9 s, `unreachable=0`
-([bench/sift.md](bench/sift.md)).
+Differential at recall@10 ~0.99 on 2,000 x 32 vectors, 100 queries, single thread — [bench/differential.md](bench/differential.md):
 
-Differential at recall@10 ~0.99 (2000 x 32, 100 queries, single thread): trabecule 0.991 @
-2,244 QPS, hnswlib 0.994 @ 48,034 QPS, usearch 0.994 @ 46,860 QPS — the gap is the scalar
-`blas.Ref` distance kernel ([bench/differential.md](bench/differential.md)).
+| library | ef | recall@10 | QPS |
+| --- | ---: | ---: | ---: |
+| trabecule | 40 | 0.991 | 2,244 |
+| hnswlib 0.8.0 | 64 | 0.994 | 48,034 |
+| usearch 2.23.0 | 64 | 0.994 | 46,860 |
 
-## Design in one screen
+At equal recall, trabecule currently runs about 21x slower than the C++ libraries because its distance kernel is the scalar `blas.Ref` loop. That gap is the open performance item, not a benchmark caveat. The insert path was tightened separately: 54.3k -> 895 allocations and 8.3 MiB -> 915 KiB of heap for the same byte-identical graph ([bench/perf.md](bench/perf.md)).
 
-- `vectors: Vec<f32>` row-major; `levels: Vec<u8>`; adjacency is one slot arena
-  (`slot_to`, `slot_next`, `slot_free`) so pruning recycles memory instead of churning the GC.
-- The visited set is a stamp array (`visits`, one `u32` per node) reused across queries.
-- Heaps, neighbour scratch and ordering scratch live on the index and are cleared, not freed:
-  a warm `search_into` passes `@budget(max_heap_allocs: 0)`.
-- Invariants: degree `<= 2M` layer 0 / `<= M` above, level consistency, entry point at
-  `max_level`, every live node reachable from the entry point. `Hnsw.validate()` checks them;
-  `pkg/verify` proves the small link model and catches a mutated guard.
+## Compared to alternatives
 
-Full details: [ARCHITECTURE.md](ARCHITECTURE.md).
+| | trabecule | hnswlib | usearch |
+| --- | --- | --- | --- |
+| Language | pure Blood, no FFI, no `unsafe` | C++ | C++ |
+| HNSW | yes | yes | yes |
+| IVF / PQ / IVFPQ | yes, via `pkg/kmeans` | FAISS territory, not hnswlib | yes |
+| Filtered search, ColBERT MaxSim | yes | no | limited |
+| Model-checked invariants | yes, `pkg/verify` | no | no |
+| WASM | 59 KB `wasm32-wasip1` demo | buildable | buildable |
+| QPS at recall 0.99 (2k x 32) | 2,244 | 48,034 | 46,860 |
 
-## License
+Choose hnswlib or usearch if throughput is the only axis today. Choose trabecule if you are writing Blood, need `pkg/verify`-backed guarantees, or want the same index in a browser tab.
 
-MIT OR Apache-2.0. See [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE).
+## Status
+
+> [!IMPORTANT]
+> Pre-alpha (`0.3.0`). The API has not stabilised before 1.0; no back-compat layers are kept. Not production-ready.
+
+- Tests: 57 passing (`blood test`), `blood check` clean, `blood lint .` 0 findings.
+- Measured on macOS arm64 (Mac mini) with Blood 0.0.23. CI is configured for macOS 15 and Ubuntu 24.04 (`.github/workflows/ci.yml`); its runs are currently queued on GitHub Actions and no completed run has been observed yet.
+- Not measured yet: SIFT1M, QPS parity with C++ SIMD libraries, OPQ, parallel HNSW build, cross-host byte-identity on Linux. Each is listed as open in [CLAIMS.md](CLAIMS.md), never claimed.
+- `pkg/verify` proofs cover the 3-node link-rule model; full-size graphs are gated by `Hnsw.validate()` plus recall measurements.
+
+Questions and bug reports: open an issue on [GitHub](https://github.com/elcoosp/trabecule/issues).
+
+## Learn more
+
+- [ARCHITECTURE.md](ARCHITECTURE.md) — module map, HNSW internals, snapshot format, verification strategy.
+- [CLAIMS.md](CLAIMS.md) — every claim with its evidence, and the open list.
+- [STATUS.md](STATUS.md) — milestone ratchet and gate evidence.
+- [ROADMAP.md](ROADMAP.md) — W0..W7 with gates.
+- [bench/](bench/) — ledgers for siftsmall, the hnswlib/USearch differential, insert performance and the JSONL recall ledger.
+- [web/README.md](web/README.md) · [wasm/README.md](wasm/README.md) — the browser demo and wasm build recipe.
