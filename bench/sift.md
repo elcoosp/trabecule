@@ -77,4 +77,5 @@ points to clear 0.99 at once, and the smallest (`ef=16`) measured 0.987.
 
 **MET at `ef >= 32`**: recall@10 = 1.000 (>= 0.99 gate) on authentic siftsmall (10k x 128) at
 `M=16`, `efConstruction=200`. At `ef=16` recall@10 = 0.987, below the gate. This is siftsmall
-(10k), not SIFT1M; SIFT1M remains unmeasured.
+(10k), not SIFT1M; SIFT1M remains unmeasured here — see [bench/sift1m.md](sift1m.md) for the
+measured SIFT1M prefix ledger and scaling extrapolation.
