@@ -1,0 +1,54 @@
+namespace trabecule
+
+@overflow(wrap)
+priv fn demo_mix(x: u64) -> u64 {
+    let a = (x ^ (x >> 30u64)) * 0xbf58476d1ce4e5b9u64
+    let b = (a ^ (a >> 27u64)) * 0x94d049bb133111ebu64
+    b ^ (b >> 31u64)
+}
+
+@overflow(wrap)
+priv fn demo_vec(seed: u64, dim: u64) -> Vec<f32> {
+    let v = Vec.with_capacity(dim)
+    let st = seed
+    for _ in 0..dim {
+        st = st + 0x9e3779b97f4a7c15u64
+        let z = demo_mix(st)
+        v.push((z >> 40u64).to_f32() / 16777216.0f32)
+    }
+    v
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    let dim: u64 = 8u64
+    let n: u64 = 24u64
+    let k: u64 = 5u64
+    let ef: u64 = 32u64
+    try {
+        let idx = Hnsw.new(Config { dim: dim, metric: .L2, m: 4u64, ef_construction: 32u64, seed: 7u64 })?
+        for i in 0..n {
+            let v = demo_vec(i + 1u64, dim)
+            idx.insert(i, v.view_of())?
+        }
+        std.sys.Stdio.write_out("{\"dim\":${dim},\"n\":${n},\"k\":${k},\"ef\":${ef}}\n")?
+        for q in 0..3u64 {
+            let seed = if q == 0u64 { 17u64 } else if q == 1u64 { 1000u64 } else { 5u64 }
+            let qv = demo_vec(seed, dim)
+            let hits = idx.search(qv.view_of(), k, ef)?
+            let line = "{\"query\":${q},\"hits\":["
+            for j in 0..hits.len() {
+                if j > 0u64 { line.push(",") }
+                let hit = hits[j]
+                line.push("{\"id\":${hit.id},\"score\":${hit.score}}")
+            }
+            line.push("]}")
+            std.sys.Stdio.write_out("$line\n")?
+        }
+        0u8
+    } catch {
+        HnswError.DimMismatch { .. } => 2u8,
+        HnswError.BadConfig => 2u8,
+        HnswError.Blas => 2u8,
+        std.sys.IoError { .. } => 1u8,
+    }
+}
