@@ -1,0 +1,143 @@
+/// Cross-host goldens: bit-exact distance results, a pinned TRAB snapshot, quantizer codes and
+/// the BLAKE3 seam. No clock, no filesystem, no threads; every expectation is a literal, so the
+/// gates hold on any host and do not depend on the HNSW kernel choice.
+namespace trabecule
+
+const SNAPSHOT_HEX: str = "54524142010200000400000000000000040000000000000010000000000000004d0000000000000003000000000000000100000000000000000000803f000000400000404000008040020000000000000001000000bf0000803e000000000000c03f0900000000000000000000403f0000a0bf0000204000000000f551992f286caaeef56717f7e1bb475cce20eeef5230f3614a157fc70b5fa5d6"
+const SNAPSHOT_DIGEST: str = "f551992f286caaeef56717f7e1bb475cce20eeef5230f3614a157fc70b5fa5d6"
+const BLAKE3_TRABECULE: str = "5e6b4755814648c3dcd4cb7f8afc49baa875162bce557353d6d76d8ae74aed50"
+const BLAKE3_EMPTY: str = "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"
+
+priv fn f32_hex(x: f32) -> str {
+    let b = std.bytes.Bytes.with_capacity(4u64)
+    b.push_u32_le(x.to_bits())
+    std.enc.hex_str(b.view_of())
+}
+
+priv fn check_hex(label: str, got: str, want: str) {
+    if got != want {
+        let _ = dbg("MISMATCH ${label}: got ${got} want ${want}")
+    }
+    assert got == want
+}
+
+@overflow(wrap)
+priv fn g_splitmix(state: u64) -> (u64, u64) {
+    let s = state + 0x9e3779b97f4a7c15u64
+    let z = (s ^ (s >> 30u64)) * 0xbf58476d1ce4e5b9u64
+    let z2 = (z ^ (z >> 27u64)) * 0x94d049bb133111ebu64
+    (s, z2 ^ (z2 >> 31u64))
+}
+
+@overflow(wrap)
+priv fn g_matrix(n: u64, dim: u64, seed: u64) -> Vec<f32> {
+    let data = Vec.with_capacity(n * dim)
+    let st = seed
+    for _ in 0..n * dim {
+        let r = g_splitmix(st)
+        st = r.0
+        data.push((r.1 >> 40u64).to_f32() / 16777216.0f32)
+    }
+    data
+}
+
+test "golden distances are bit-exact through blas.Ref" {
+    provide { blas.Ref } {
+        let v0: [f32; 4] = [1.0, 2.0, 3.0, 4.0]
+        let v1: [f32; 4] = [4.0, 6.0, 3.0, 0.5]
+        let v2: [f32; 4] = [-1.5, 0.25, 2.0, 3.5]
+        let v3: [f32; 4] = [0.125, -0.5, 1.25, 2.5]
+        check_hex("v0,v0 l2", f32_hex(l2_sq(v0, v0) ?? -1.0), "00000000")
+        check_hex("v0,v0 dot", f32_hex(dot(v0, v0) ?? -1.0), "0000f041")
+        check_hex("v0,v0 cos", f32_hex(cosine_dist(v0, v0) ?? -1.0), "00008033")
+        check_hex("v0,v1 l2", f32_hex(l2_sq(v0, v1) ?? -1.0), "00001542")
+        check_hex("v0,v1 dot", f32_hex(dot(v0, v1) ?? -1.0), "0000d841")
+        check_hex("v0,v1 cos", f32_hex(cosine_dist(v0, v1) ?? -1.0), "d881bd3e")
+        check_hex("v0,v2 l2", f32_hex(l2_sq(v0, v2) ?? -1.0), "00002941")
+        check_hex("v0,v2 dot", f32_hex(dot(v0, v2) ?? -1.0), "00009841")
+        check_hex("v0,v2 cos", f32_hex(cosine_dist(v0, v2) ?? -1.0), "c487473e")
+        check_hex("v1,v3 l2", f32_hex(l2_sq(v1, v3) ?? -1.0), "00a88042")
+        check_hex("v1,v3 dot", f32_hex(dot(v1, v3) ?? -1.0), "00002040")
+        check_hex("v1,v3 cos", f32_hex(cosine_dist(v1, v3) ?? -1.0), "583a633f")
+    }
+}
+
+test "golden TRAB snapshot round-trips from a pinned fixture" {
+    let fixture = std.enc.hex_decode_vec(SNAPSHOT_HEX)?
+    let _ = dbg("snapshot fixture bytes=${std.text.show(fixture.len())} digest=${std.enc.hex_32(std.hash.blake3(fixture.view_of()[0..fixture.len() - 32u64]))}")
+    let back = Hnsw.from_bytes(fixture.view_of())?
+    let again = back.to_bytes()
+    let digest = std.enc.hex_32(back.content_hash())
+    let _ = dbg("snapshot rebuilt digest=${digest}")
+    check_hex("snapshot fixture length", std.text.show(fixture.len()), "155")
+    check_hex("snapshot round-trip bytes", std.enc.hex_str(again.view_of()), SNAPSHOT_HEX)
+    check_hex("snapshot digest", digest, SNAPSHOT_DIGEST)
+    assert back.len() == 3u64
+    assert back.live_len() == 2u64
+    assert back.id_at(0u64) == 1u64
+    assert back.id_at(1u64) == 2u64
+    assert back.id_at(2u64) == 9u64
+    assert back.is_deleted(1u64)
+    assert back.dim() == 4u64
+    assert back.metric() == .Cosine
+
+    let fresh = Hnsw.new(Config { dim: 4u64, metric: .Cosine, m: 4u64, ef_construction: 16u64, seed: 77u64 })?
+    fresh.insert(1u64, [1.0, 2.0, 3.0, 4.0])?
+    fresh.insert(2u64, [-0.5, 0.25, 0.0, 1.5])?
+    fresh.insert(9u64, [0.75, -1.25, 2.5, 0.0])?
+    fresh.remove(2u64)
+    check_hex("snapshot serialization", std.enc.hex_str(fresh.to_bytes().view_of()), SNAPSHOT_HEX)
+}
+
+test "golden Scalar8 and Pq codes are pinned" {
+    let data = g_matrix(16u64, 8u64, 5u64)
+    let q = Scalar8.fit(data.view_of(), 16u64, 8u64)?
+    let want0: [i8; 8] = [-29i8, 62i8, -103i8, -101i8, -79i8, -50i8, 127i8, 5i8]
+    let want5: [i8; 8] = [8i8, 26i8, -31i8, -52i8, 42i8, 59i8, -100i8, 127i8]
+    let want15: [i8; 8] = [-16i8, 3i8, -56i8, 127i8, -125i8, -36i8, -23i8, 33i8]
+    for d in 0..8u64 {
+        if q.code(0u64, d) != want0[d] {
+            let _ = dbg("Scalar8 row 0 col ${d}: got ${q.code(0u64, d)} want ${want0[d]}")
+        }
+        assert q.code(0u64, d) == want0[d]
+        if q.code(5u64, d) != want5[d] {
+            let _ = dbg("Scalar8 row 5 col ${d}: got ${q.code(5u64, d)} want ${want5[d]}")
+        }
+        assert q.code(5u64, d) == want5[d]
+        if q.code(15u64, d) != want15[d] {
+            let _ = dbg("Scalar8 row 15 col ${d}: got ${q.code(15u64, d)} want ${want15[d]}")
+        }
+        assert q.code(15u64, d) == want15[d]
+    }
+    let _ = dbg("Scalar8 row0 col0 code=${std.text.show(q.code(0u64, 0u64))}")
+
+    provide { std.tasks.PoolTasks } {
+        let pq = Pq.fit_seeded(data.view_of(), 16u64, 8u64, 2u64, 2u64, 7u64)?
+        let want_s0: [u8; 16] = [0u8, 0u8, 0u8, 3u8, 1u8, 0u8, 3u8, 3u8, 0u8, 0u8, 0u8, 3u8, 2u8, 1u8, 3u8, 2u8]
+        let want_s1: [u8; 16] = [0u8, 1u8, 3u8, 2u8, 3u8, 2u8, 0u8, 0u8, 2u8, 3u8, 1u8, 0u8, 0u8, 3u8, 2u8, 3u8]
+        for r in 0..16u64 {
+            if pq.code(r, 0u64) != want_s0[r] || pq.code(r, 1u64) != want_s1[r] {
+                let _ = dbg("Pq row ${r}: got ${pq.code(r, 0u64)},${pq.code(r, 1u64)} want ${want_s0[r]},${want_s1[r]}")
+            }
+            assert pq.code(r, 0u64) == want_s0[r]
+            assert pq.code(r, 1u64) == want_s1[r]
+        }
+        let pq_digest = std.enc.hex_32(std.hash.blake3(pq.codes()))
+        let _ = dbg("Pq codes digest=${pq_digest}")
+
+        let want_cb0_c0: [str; 4] = ["41fe213f", "055aed3e", "493aa93e", "25023c3e"]
+        let cb = pq.codebook(0u64, 0u64)
+        for d in 0..4u64 {
+            check_hex("Pq codebook 0,0 [${d}]", f32_hex(cb[d]), want_cb0_c0[d])
+        }
+    }
+}
+
+test "golden blake3 seam" {
+    let empty: [u8; 0] = []
+    let empty_digest = std.enc.hex_32(std.hash.blake3(empty))
+    let trab_digest = std.enc.hex_32(std.hash.blake3(std.bytes.of_str("trabecule").view_of()))
+    let _ = dbg("blake3 empty=${empty_digest} trabecule=${trab_digest}")
+    check_hex("blake3 empty", empty_digest, BLAKE3_EMPTY)
+    check_hex("blake3 trabecule", trab_digest, BLAKE3_TRABECULE)
+}
