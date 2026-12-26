@@ -1,0 +1,51 @@
+/// Deterministic differential-benchmark corpus export: writes the seeded SplitMix64 base
+/// vectors and queries used by `bench/run.blood` as `.fvecs` (i32 dim LE + f32 LE per row) to
+/// `/tmp/trabecule_base.fvecs` and `/tmp/trabecule_queries.fvecs`, so C++ oracles can index
+/// the exact same data. Run from the package root: `blood run bench/export/main.blood`.
+namespace trabecule_export
+
+@overflow(wrap)
+priv fn mix(x: u64) -> u64 {
+    let a = (x ^ (x >> 30u64)) * 0xbf58476d1ce4e5b9u64
+    let b = (a ^ (a >> 27u64)) * 0x94d049bb133111ebu64
+    b ^ (b >> 31u64)
+}
+
+@overflow(wrap)
+priv fn synth_vec(seed: u64, dim: u64) -> Vec<f32> {
+    let v = Vec.with_capacity(dim)
+    let st = seed
+    for _ in 0..dim {
+        st = st + 0x9e3779b97f4a7c15u64
+        let z = mix(st)
+        v.push((z >> 40u64).to_f32() / 16777216.0f32)
+    }
+    v
+}
+
+priv fn append_row(mut b: std.bytes.Bytes, v: Vec<f32>, dim: u64) {
+    b.push_u32_le(dim.to_u32())
+    for x in v { b.push_u32_le(std.f32.to_bits(x)) }
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let n: u64 = 2000u64
+    let dim: u64 = 32u64
+    let nq: u64 = 100u64
+    let base = std.bytes.Bytes.with_capacity(n * (dim + 1u64) * 4u64)
+    for i in 0..n {
+        append_row(mut base, synth_vec(i + 1u64, dim), dim)
+    }
+    let queries = std.bytes.Bytes.with_capacity(nq * (dim + 1u64) * 4u64)
+    for q in 0..nq {
+        append_row(mut queries, synth_vec(900000u64 + q, dim), dim)
+    }
+    try {
+        std.sys.Fs.write("/tmp/trabecule_base.fvecs", std.bytes.Bytes.into_vec(move base))?
+        std.sys.Fs.write("/tmp/trabecule_queries.fvecs", std.bytes.Bytes.into_vec(move queries))?
+        std.sys.Stdio.write_out("wrote n=$n dim=$dim nq=$nq base=/tmp/trabecule_base.fvecs queries=/tmp/trabecule_queries.fvecs\n")?
+        0u8
+    } catch {
+        std.sys.IoError { .. } => 1u8,
+    }
+}
