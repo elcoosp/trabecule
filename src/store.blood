@@ -14,6 +14,8 @@ pub enum StoreError {
     BadMetric
     BadFlags
     Rebuild
+    DuplicateId
+    Trailing
 }
 
 pub const MAGIC: [u8; 4] = [84u8, 82u8, 65u8, 66u8]
@@ -28,7 +30,7 @@ priv fn put_f32(mut b: std.bytes.Bytes, x: f32) {
 }
 
 priv fn get_u64(d: [u8], mut at: u64) -> u64 fails { StoreError } {
-    if at + 8u64 > d.len() { fail StoreError.Truncated }
+    if at > d.len() || d.len() - at < 8u64 { fail StoreError.Truncated }
     let lo0 = d[at].to_u64()
     let lo1 = d[at + 1u64].to_u64()
     let lo2 = d[at + 2u64].to_u64()
@@ -42,7 +44,7 @@ priv fn get_u64(d: [u8], mut at: u64) -> u64 fails { StoreError } {
 }
 
 priv fn get_u32(d: [u8], mut at: u64) -> u32 fails { StoreError } {
-    if at + 4u64 > d.len() { fail StoreError.Truncated }
+    if at > d.len() || d.len() - at < 4u64 { fail StoreError.Truncated }
     let b0 = d[at].to_u64()
     let b1 = d[at + 1u64].to_u64()
     let b2 = d[at + 2u64].to_u64()
@@ -91,7 +93,7 @@ pub fn Hnsw.content_hash(h: Hnsw) -> [u8; 32] {
 
 /// Rebuilds an index from `to_bytes` output after verifying the trailer digest.
 pub fn Hnsw.from_bytes(data: [u8]) -> Hnsw fails { StoreError } {
-    if data.len() < 68u64 { fail StoreError.Truncated }
+    if data.len() < 80u64 { fail StoreError.Truncated }
     let body_len = data.len() - 32u64
     let body = data[0..body_len]
     let want = std.hash.blake3(body)
@@ -109,24 +111,37 @@ pub fn Hnsw.from_bytes(data: [u8]) -> Hnsw fails { StoreError } {
     let efc = get_u64(body, mut at)?
     let seed = get_u64(body, mut at)?
     let n = get_u64(body, mut at)?
+    if dim == 0u64 || dim > 1073741824u64 { fail StoreError.Rebuild }
+    if m < 2u64 || m > std.u64.MAX / 2u64 { fail StoreError.Rebuild }
+    if efc == 0u64 || efc > std.u64.MAX / 2u64 { fail StoreError.Rebuild }
+    let avail = body.len() - 48u64
+    let row_bytes = 9u64 + dim * 4u64
+    if n > avail / row_bytes { fail StoreError.Truncated }
+    let expected = 48u64 + n * row_bytes
+    if expected < body.len() { fail StoreError.Trailing }
+    if expected > body.len() { fail StoreError.Truncated }
     let idx = Hnsw.new(Config { dim: dim, metric: metric, m: m, ef_construction: efc, seed: seed }) catch { _ => fail StoreError.Rebuild }
+    let seen = Set.new<u64>()
     let rows: u64 = 0u64
     while rows < n {
         let id = get_u64(body, mut at)?
-        if at + 1u64 > body.len() { fail StoreError.Truncated }
+        if at >= body.len() { fail StoreError.Truncated }
         let dead = body[at]
+        if dead > 1u8 { fail StoreError.BadFlags }
         at += 1u64
+        if !seen.insert(id) { fail StoreError.DuplicateId }
         let v = Vec.with_capacity(dim)
         for k in 0..dim {
             let bits = get_u32(body, mut at)?
             v.push(std.f32.from_bits(bits))
         }
         idx.insert(id, v.view_of()) catch { _ => fail StoreError.Rebuild }
-        if dead != 0u8 {
+        if dead == 1u8 {
             idx.deleted[rows] = 1u8
         }
         rows += 1u64
     }
+    if at != body.len() { fail StoreError.Trailing }
     idx
 }
 

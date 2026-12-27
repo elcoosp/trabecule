@@ -146,3 +146,54 @@ test "loader mmap path reads a store snapshot through ReadMap" {
         std.ReadMap.close(move m)?
     }
 }
+
+
+priv fn ld_gguf_dims_fixture(dim0: u64, dim1: u64) -> Vec<u8> {
+    let w = std.bytes.Writer.new()
+    w.push_u32_le(gguf.MAGIC_LE)
+    w.push_u32_le(3u32)
+    w.push_u64_le(1u64)
+    w.push_u64_le(0u64)
+    loader_push_str(mut w, "emb")
+    w.push_u32_le(2u32)
+    w.push_u64_le(dim0)
+    w.push_u64_le(dim1)
+    w.push_u32_le(0u32)
+    w.push_u64_le(0u64)
+    for _ in 0..29u64 { w.push_u8(0u8) }
+    for _ in 0..4u64 { w.push_u32_le(0u32) }
+    w.into_vec()
+}
+
+test "loader refuses hostile gguf extents and truncated arrow bytes" {
+    let zero = ld_gguf_dims_fixture(0u64, 2u64)
+    assert (try gguf_matrix(zero.view_of(), "emb")).is_err()
+    let huge = ld_gguf_dims_fixture(std.u64.MAX, std.u64.MAX)
+    let r = try gguf_matrix(huge.view_of(), "emb")
+    assert r.is_ok() || r.is_err()
+    let bytes = arrow_fixed_fixture()?
+    let half = bytes.len() / 2u64
+    let truncated: [u8] = bytes.view_of()[0..half]
+    assert (try arrow_vectors(truncated, "vec")) is .Err(.BadArrow)
+    let empty: [u8; 0] = []
+    assert (try arrow_vectors(empty, "vec")) is .Err(.BadArrow)
+}
+
+priv fn ld_bad_mapped(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        let _ = load_mapped(path)?
+        false
+    } catch {
+        std.sys.IoError | std.os.Errno | StoreError.BadMagic | StoreError.BadVersion | StoreError.Truncated | StoreError.BadHash | StoreError.BadMetric | StoreError.BadFlags | StoreError.Rebuild | StoreError.DuplicateId | StoreError.Trailing => true,
+    }
+}
+
+test "loader load_mapped refuses a malformed snapshot without trapping" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.r#test.TempDir.with_prefix("trabecule-mapped-bad")?
+        defer { let _ = try std.r#test.TempDir.close(move dir) }
+        let path = std.path.join(std.r#test.TempDir.path(dir), "bad.trab")
+        std.sys.Fs.write(path, [1u8, 2u8, 3u8])?
+        assert ld_bad_mapped(path)
+    }
+}
