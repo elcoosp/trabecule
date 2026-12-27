@@ -123,9 +123,9 @@ Lock {
       name: "glotte"
       url: "https://github.com/elcoosp/glotte.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.2.1"
-      commit: "89cbdc0732734cf89a3a37f50f94eb18136e2352"
-      hash: "blake3:23e15852e1c5abb202ff737c914d25a03b5254c19cba28d3cc4bdf233da305f9"
+      ref: "refs/tags/v0.3.0"
+      commit: "15a8905ec5f6fe43180b5b83cb556f5aa25436cc"
+      hash: "blake3:18fd537c341234ba41627094d1b4368ca24a5f29c296fe38f738d12ba3830f0d"
       path: "glotte"
       deps: ["decimal", "glotte.data"]
     }
@@ -133,8 +133,8 @@ Lock {
       name: "glotte.data"
       url: "https://github.com/elcoosp/glotte.git"
       version: "0.1.0"
-      commit: "89cbdc0732734cf89a3a37f50f94eb18136e2352"
-      hash: "blake3:4972bc3c3b86a7d355493343236db25cb0d83f7f073c27bde648455d529262ac"
+      commit: "15a8905ec5f6fe43180b5b83cb556f5aa25436cc"
+      hash: "blake3:fc1e5611b0ac450bd659f38fad80b3e9ac8a683a0346fa4cc05c21f0552f09b7"
       path: "glotte.data"
     }
     LockedDep {

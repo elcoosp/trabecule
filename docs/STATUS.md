@@ -1,6 +1,6 @@
 ---
 project: trabecule
-version: 0.7.2
+version: 0.7.3
 updated: 2026-12-25
 toolchain: 0.0.25
 overall: partial
@@ -108,6 +108,10 @@ blood run main                                             # bench/run.blood, wr
   `kmeans` and `verify` dependency seams (`blood pkg lock` verified). HNSW ported to flat SoA +
   slot arena; neighbour heuristic, mutual links and pruning match hnswlib semantics. SQ8 and
   snapshot shipped.
+- **2026-12-28 — v0.7.3 (glotte v0.3.0).** Repinned `glotte` to `v0.3.0` (compact/unit styles,
+  zone names, collation perf pass); collation tie-break tests still green. 151/151 tests, lint 0,
+  check ok.
+
 - **2026-12-27 — v0.7.2 (glotte collation).** `glotte` pinned `v0.2.1` (after reporting the
   v0.2.0 `bench.blood` cap blocker); `TextIndex` breaks equal-score ties by CLDR collation and
   `sort_localized` sorts strings for a locale; `tests/glotte_tests.blood` covers sv-SE vs en-US.
