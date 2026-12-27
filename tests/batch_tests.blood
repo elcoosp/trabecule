@@ -69,3 +69,101 @@ test "search_batch serves the blas kernel and refuses a bad shape" {
         assert idx.search_batch(empty, 0u64, 3u64, 8u64)?.len() == 0u64
     }
 }
+
+test "search_batch handles k = 0, nq = 0, ef = 0 and pads missing hits with the sentinel" {
+    provide { std.tasks.PoolTasks } {
+        let dim: u64 = 8u64
+        let idx = Hnsw.new(Config { dim: dim, m: 4u64, ef_construction: 32u64, seed: 31u64 })?
+        for i in 0..30u64 {
+            let v = btest_vec(i + 300u64, dim)
+            idx.insert(i, v.view_of())?
+        }
+        let nq: u64 = 3u64
+        let queries = Vec.with_capacity(nq * dim)
+        for q in 0..nq {
+            let qv = btest_vec(8000u64 + q, dim)
+            for x in qv { queries.push(x) }
+        }
+        let qs = queries.view_of()
+        assert idx.search_batch(qs, nq, 0u64, 16u64)?.len() == 0u64
+        assert (try idx.search_batch(qs, 0u64, 3u64, 16u64)).is_err()
+        let empty: [f32; 0] = []
+        let empty_idx = Hnsw.new(Config { dim: dim, m: 4u64, ef_construction: 32u64, seed: 32u64 })?
+        let on_empty = empty_idx.search_batch(empty, 0u64, 3u64, 16u64)?
+        assert on_empty.len() == 0u64
+        let one = btest_vec(77u64, dim)
+        let on_empty1 = empty_idx.search_batch(one.view_of(), 1u64, 3u64, 16u64)?
+        assert on_empty1.len() == 3u64
+        for h in on_empty1 { assert h.id == BATCH_PAD_ID }
+        let ef0 = idx.search_batch(qs, nq, 3u64, 0u64)?
+        assert ef0.len() == nq * 3u64
+        for q in 0..nq {
+            let qv = qs[q * dim..q * dim + dim]
+            let want = idx.search(qv, 3u64, 0u64)?
+            for j in 0..3u64 { assert ef0[q * 3u64 + j].id == want[j].id }
+        }
+        for id in 0..28u64 { let _ = idx.remove(id) }
+        assert idx.live_len() == 2u64
+        let padded = idx.search_batch(qs, nq, 5u64, 16u64)?
+        assert padded.len() == nq * 5u64
+        for q in 0..nq {
+            let qv = qs[q * dim..q * dim + dim]
+            let want = idx.search(qv, 5u64, 16u64)?
+            assert want.len() < 5u64
+            for j in 0..want.len() { assert padded[q * 5u64 + j].id == want[j].id }
+            for j in want.len()..5u64 {
+                assert padded[q * 5u64 + j].id == BATCH_PAD_ID
+                assert padded[q * 5u64 + j].score == 0.0f32
+            }
+        }
+    }
+}
+
+test "search_batch splits uneven chunks across workers and matches sequential order for every query" {
+    provide { std.tasks.PoolTasks } {
+        let dim: u64 = 8u64
+        let idx = Hnsw.new(Config { dim: dim, m: 4u64, ef_construction: 32u64, seed: 41u64 })?
+        for i in 0..60u64 {
+            let v = btest_vec(i + 400u64, dim)
+            idx.insert(i, v.view_of())?
+        }
+        let width = std.tasks.Tasks.width()
+        let nq = if width == 0u64 { 2u64 } else { width * 4u64 + 1u64 }
+        let queries = Vec.with_capacity(nq * dim)
+        for q in 0..nq {
+            let qv = btest_vec(9000u64 + q, dim)
+            for x in qv { queries.push(x) }
+        }
+        let qs = queries.view_of()
+        let got = idx.search_batch(qs, nq, 4u64, 24u64)?
+        assert got.len() == nq * 4u64
+        for q in 0..nq {
+            let qv = qs[q * dim..q * dim + dim]
+            let want = idx.search(qv, 4u64, 24u64)?
+            for j in 0..4u64 {
+                assert got[q * 4u64 + j].id == want[j].id
+                assert got[q * 4u64 + j].score == want[j].score
+            }
+        }
+    }
+}
+
+test "search_batch refuses oversized nq or k with a typed error instead of overflowing" {
+    provide { std.tasks.PoolTasks } {
+        let dim: u64 = 8u64
+        let idx = Hnsw.new(Config { dim: dim, m: 4u64, ef_construction: 32u64, seed: 51u64 })?
+        for i in 0..20u64 {
+            let v = btest_vec(i + 500u64, dim)
+            idx.insert(i, v.view_of())?
+        }
+        let empty: [f32; 0] = []
+        assert (try idx.search_batch(empty, std.u64.MAX / 2u64, 1u64, 8u64)).is_err()
+        assert (try idx.search_batch(empty, std.u64.MAX / dim, 1u64, 8u64)).is_err()
+        let queries = Vec.with_capacity(2u64 * dim)
+        for q in 0..2u64 {
+            let qv = btest_vec(6000u64 + q, dim)
+            for x in qv { queries.push(x) }
+        }
+        assert (try idx.search_batch(queries.view_of(), 2u64, std.u64.MAX / 2u64 + 1u64, 8u64)).is_err()
+    }
+}

@@ -1,0 +1,165 @@
+/// Allocation and footprint gates: warm `search_into` on both kernels and all metrics,
+/// caller-owned scratch reuse across `ef`, post-insert/Remove zero-alloc search, the insert
+/// allocation ceiling (measured with `std.perf.heap_allocs`) and the documented per-vector
+/// memory footprint (f32 vs SQ8 vs PQ).
+namespace trabecule
+
+@overflow(wrap)
+priv fn hvec(seed: u64, dim: u64) -> Vec<f32> {
+    let v = Vec.with_capacity(dim)
+    let s = seed * 6364136223846793005u64 + 1442695040888963407u64
+    for _ in 0..dim {
+        s = s * 6364136223846793005u64 + 1442695040888963407u64
+        v.push((s >> 40u64).to_f32() / 16777216.0f32)
+    }
+    v
+}
+
+priv fn hmatrix(n: u64, dim: u64, seed: u64) -> Vec<f32> {
+    let data = Vec.with_capacity(n * dim)
+    for i in 0..n {
+        let v = hvec(seed + i, dim)
+        for x in v { data.push(x) }
+    }
+    data
+}
+
+priv fn hbuild(n: u64, dim: u64, metric: Metric, kernel: Kernel, seed: u64) -> Hnsw fails { HnswError } {
+    let idx = Hnsw.new(Config { dim: dim, metric: metric, m: 8u64, ef_construction: 64u64, seed: seed, kernel: kernel })?
+    let data = hmatrix(n, dim, 1u64)
+    let row = data.view_of()
+    for i in 0..n {
+        idx.insert(i, row[i * dim..i * dim + dim])?
+    }
+    idx
+}
+
+@budget(max_heap_allocs: 0)
+priv fn budget_search_into(mut idx: Hnsw, q: [f32], k: u64, ef: u64, mut out: Vec<Hit>) -> u64 {
+    try {
+        idx.search_into(q, k, ef, mut out)?
+        out.len()
+    } catch {
+        HnswError.DimMismatch { .. } | HnswError.BadConfig | HnswError.Blas => 0u64,
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn budget_search_scratch(h: Hnsw, mut sc: SearchScratch, q: [f32], k: u64, ef: u64, mut out: Vec<Hit>) -> u64 {
+    try {
+        h.search_with_scratch(mut sc, q, k, ef, mut out)?
+        out.len()
+    } catch {
+        HnswError.DimMismatch { .. } | HnswError.BadConfig | HnswError.Blas => 0u64,
+    }
+}
+
+test "warm search_into allocates nothing for every kernel and metric (@budget 0)" {
+    let dim: u64 = 16u64
+    let n: u64 = 60u64
+    for kernel in [Kernel.Simd, Kernel.Blas] {
+        for metric in [Metric.L2, Metric.Ip, Metric.Cosine] {
+            let idx = hbuild(n, dim, metric, kernel, 11u64)?
+            let out = Vec.with_capacity(16u64)
+            for _ in 0..16u64 { out.push(Hit { id: 0u64, score: 0.0f32 }) }
+            let q = hvec(4242u64, dim)
+            idx.search_into(q.view_of(), 10u64, 64u64, mut out)?
+            assert out.len() == 10u64
+            let before = std.perf.heap_allocs()
+            let n1 = budget_search_into(mut idx, q.view_of(), 10u64, 64u64, mut out)
+            let n2 = budget_search_into(mut idx, q.view_of(), 10u64, 8u64, mut out)
+            let n3 = budget_search_into(mut idx, q.view_of(), 10u64, 64u64, mut out)
+            let after = std.perf.heap_allocs()
+            assert n1 == 10u64
+            assert n2 == 10u64
+            assert n3 == 10u64
+            assert after == before
+        }
+    }
+}
+
+test "warm search_with_scratch allocates nothing and the scratch keeps capacity across ef changes (@budget 0)" {
+    let dim: u64 = 16u64
+    let n: u64 = 60u64
+    let idx = hbuild(n, dim, .L2, .Simd, 17u64)?
+    let q = hvec(8181u64, dim)
+    let sc = SearchScratch.new()
+    let hits = Vec.with_capacity(10u64)
+    idx.search_with_scratch(mut sc, q.view_of(), 10u64, 128u64, mut hits)?
+    assert hits.len() == 10u64
+    let before = std.perf.heap_allocs()
+    let wide = budget_search_scratch(idx, mut sc, q.view_of(), 10u64, 128u64, mut hits)
+    let narrow = budget_search_scratch(idx, mut sc, q.view_of(), 10u64, 4u64, mut hits)
+    let wide_again = budget_search_scratch(idx, mut sc, q.view_of(), 10u64, 128u64, mut hits)
+    let after = std.perf.heap_allocs()
+    assert wide == 10u64
+    assert narrow == 10u64
+    assert wide_again == 10u64
+    assert after == before
+}
+
+test "warm search_into stays zero-alloc after further inserts and Remove" {
+    let dim: u64 = 16u64
+    let idx = hbuild(40u64, dim, .Cosine, .Simd, 23u64)?
+    let q = hvec(31337u64, dim)
+    let out = Vec.with_capacity(16u64)
+    for _ in 0..16u64 { out.push(Hit { id: 0u64, score: 0.0f32 }) }
+    idx.search_into(q.view_of(), 10u64, 64u64, mut out)?
+    let extra = hmatrix(20u64, dim, 500u64)
+    let rows = extra.view_of()
+    for i in 0..20u64 {
+        idx.insert(40u64 + i, rows[i * dim..i * dim + dim])?
+    }
+    idx.search_into(q.view_of(), 10u64, 64u64, mut out)?
+    let removed: u64 = 0u64
+    for id in 0..10u64 { removed += idx.remove(id) }
+    assert removed == 10u64
+    let before = std.perf.heap_allocs()
+    let n1 = budget_search_into(mut idx, q.view_of(), 10u64, 64u64, mut out)
+    let n2 = budget_search_into(mut idx, q.view_of(), 10u64, 32u64, mut out)
+    let after = std.perf.heap_allocs()
+    assert n1 == 10u64
+    assert n2 == 10u64
+    assert after == before
+}
+
+test "insert allocations stay under the measured ceiling" {
+    let dim: u64 = 16u64
+    let n: u64 = 120u64
+    let data = hmatrix(n, dim, 5u64)
+    let rows = data.view_of()
+    let idx = Hnsw.new(Config { dim: dim, metric: .L2, m: 8u64, ef_construction: 64u64, seed: 11u64 })?
+    let alloc_before = std.perf.heap_allocs()
+    let bytes_before = std.perf.heap_bytes()
+    for i in 0..n {
+        idx.insert(i, rows[i * dim..i * dim + dim])?
+    }
+    let allocs = std.perf.heap_allocs() - alloc_before
+    let bytes = std.perf.heap_bytes() - bytes_before
+    assert idx.len() == n
+    assert allocs <= 160u64
+    assert bytes <= 131072u64
+}
+
+test "per-vector footprint matches SQ8 dim bytes, PQ subspaces bytes and f32 dim*4 bytes" {
+    let dim: u64 = 32u64
+    let n: u64 = 64u64
+    let subspaces: u64 = 8u64
+    let data = hmatrix(n, dim, 3u64)
+    let idx = hbuild(n, dim, .L2, .Simd, 29u64)?
+    assert idx.len() == n
+    assert idx.dim() == dim
+    let hnsw_bytes_per_vector = idx.dim() * 4u64
+    assert hnsw_bytes_per_vector == 128u64
+    let s8 = Scalar8.fit(data.view_of(), n, dim)?
+    assert s8.len() == n
+    assert s8.bytes_per_vector() == dim
+    assert hnsw_bytes_per_vector == 4u64 * s8.bytes_per_vector()
+    provide { std.tasks.PoolTasks } {
+        let pq = Pq.fit_seeded(data.view_of(), n, dim, subspaces, 2u64, 7u64)?
+        assert pq.len() == n
+        assert pq.bytes_per_vector() == subspaces
+        assert pq.codes().len() == n * subspaces
+        assert hnsw_bytes_per_vector == 16u64 * pq.bytes_per_vector()
+    }
+}

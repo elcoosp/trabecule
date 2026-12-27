@@ -2,6 +2,9 @@
 /// workers and each worker reuses one private `SearchScratch` for every query in its chunk.
 namespace trabecule
 
+/// Pad id of an unfilled result slot: `Hit { id: BATCH_PAD_ID, score: 0.0 }`.
+pub const BATCH_PAD_ID: u64 = std.u64.MAX
+
 /// One output slot of `Hnsw.search_batch`, with a per-chunk error flag.
 @derive(Copy)
 priv struct BatchSlot {
@@ -11,20 +14,25 @@ priv struct BatchSlot {
 
 /// Runs `nq` queries read from `queries` (row-major `nq * h.dim`) across the task pool and
 /// returns `nq * k` slots in query order: query `q`'s hits (ascending score) occupy
-/// `q*k .. q*k+k`, padded with `Hit { id: u64.MAX, score: 0.0 }` when fewer than `k` live
-/// nodes are available. The index is only read, so every worker shares it.
+/// `q*k .. q*k+k`, padded with `Hit { id: BATCH_PAD_ID, score: 0.0 }` when fewer than `k` live
+/// nodes are available. The index is only read, so every worker shares it. A shape that is not
+/// `nq * h.dim` floats fails `DimMismatch`; an `nq * h.dim` or `nq * k` result that would
+/// overflow `u64` fails `BadConfig` instead of trapping.
 pub fn Hnsw.search_batch(h: Hnsw, queries: [f32], nq: u64, k: u64, ef: u64) -> Vec<Hit> needs { std.tasks.Tasks } fails { HnswError } {
     let dim = h.dim
-    if queries.len() != nq * dim { fail HnswError.DimMismatch { expected: nq * dim, actual: queries.len() } }
+    if nq > std.u64.MAX / dim { fail HnswError.BadConfig }
+    let expected = nq * dim
+    if queries.len() != expected { fail HnswError.DimMismatch { expected: expected, actual: queries.len() } }
+    if k != 0u64 && nq > std.u64.MAX / k { fail HnswError.BadConfig }
     let total = nq * k
     let out = Vec.with_capacity(total)
     if total == 0u64 { return out }
     let slots = Vec.with_capacity(total)
-    let pad = BatchSlot { hit: Hit { id: std.u64.MAX, score: 0.0f32 }, err: 0u8 }
+    let pad = BatchSlot { hit: Hit { id: BATCH_PAD_ID, score: 0.0f32 }, err: 0u8 }
     for _ in 0..total { slots.push(pad) }
     let width = std.tasks.Tasks.width()
-    let want = if width == 0u64 { 1u64 } else { width * 4u64 }
-    let qchunk = if nq < want { 1u64 } else { (nq + want - 1u64) / want }
+    let want = if width == 0u64 { 1u64 } else if width > std.u64.MAX / 4u64 { std.u64.MAX } else { width * 4u64 }
+    let qchunk = if nq <= want { 1u64 } else { (nq - 1u64) / want + 1u64 }
     let slot_chunk = qchunk * k
     std.tasks.par_for_chunks_mut<BatchSlot>(mut slots.view_of_mut(), slot_chunk, { ci: u64, mut part: [BatchSlot] => {
         let first_q = ci * qchunk
