@@ -1,0 +1,97 @@
+/// coag CI gate for trabecule: three short campaigns (HNSW index, SQ8 bounds, hostile-byte
+/// decoding) must record no failure and keep the committed ledger coverage (ratchet).
+/// Run with `blood test tests/coag_tests.blood -k coag`.
+namespace trabecule
+
+priv fn coag_run<T: coag.campaign.Target>(suite: str, seed: u64, execs: u64) -> coag.campaign.Run needs { std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { coag.campaign.Error } {
+    let base = ".coag/trabecule/${suite}"
+    let exists = std.sys.Fs.exists(base) catch { _ => fail coag.campaign.Error.Store { why: "coag exists" } }
+    if exists {
+        std.sys.Fs.remove_tree(base) catch { _ => fail coag.campaign.Error.Store { why: "coag reset" } }
+    }
+    std.sys.Fs.make_dir_all(base) catch { _ => fail coag.campaign.Error.Store { why: "coag output dir" } }
+    let opts: coag.campaign.Options = coag.campaign.Options {
+        name: "trabecule-${suite}",
+        seed: seed,
+        workers: 4u64,
+        max_execs: execs,
+        stop_on_failure: true,
+        corpus: coag.corpus.Options { dir: ".coag/trabecule/${suite}/corpus", max_entries: 8192u64 },
+        ledger: ".coag/trabecule/${suite}/ledger.jsonl",
+    }
+    coag.campaign.run<T>(opts)?
+}
+
+priv fn coag_ratchet(suite: str) -> bool needs { std.sys.Fs } {
+    let verdict: coag.report.Verdict = coag.report.ratchet("ledger/trabecule-${suite}.jsonl", ".coag/trabecule/${suite}/ledger.jsonl") catch {
+        _ => {
+            let _ = dbg("coag ratchet ${suite}: could not read the baseline or current ledger")
+            return false
+        },
+    }
+    match verdict {
+        .Pass => true,
+        .Regress { field: f, baseline: b, current: c } => {
+            let _ = dbg("coag ratchet ${suite} regressed ${f}: ${b} -> ${c}")
+            false
+        },
+    }
+}
+
+priv fn coag_report(run: coag.campaign.Run, suite: str) {
+    for w in run.failures {
+        let _ = dbg("coag ${suite} FOUND ${w.detail} token=${w.token}")
+    }
+    let _ = dbg("coag ${suite} execs=${run.stats.execs} edges=${run.ledger.edges} buckets=${run.ledger.edge_buckets} failures=${run.failures.len()}")
+}
+
+test "coag gate: hnsw campaign has no failures and keeps coverage" {
+    provide { std.sys.SystemFs } {
+        provide { std.sys.Clock.Live } {
+            provide { std.sys.SystemEnv } {
+                provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+                    let run: coag.campaign.Run = coag_run<HnswIndexTarget>("hnsw", 42u64, 512u64)?
+                    coag_report(run, "hnsw")
+                    assert run.stats.execs == 512u64
+                    assert run.failures.len() == 0u64
+                    assert run.proof is verify.Proof.Sampled { .. }
+                    assert coag_ratchet("hnsw")
+                }
+            }
+        }
+    }
+}
+
+test "coag gate: scalar8 campaign has no failures and keeps coverage" {
+    provide { std.sys.SystemFs } {
+        provide { std.sys.Clock.Live } {
+            provide { std.sys.SystemEnv } {
+                provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+                    let run: coag.campaign.Run = coag_run<Scalar8Target>("scalar8", 43u64, 512u64)?
+                    coag_report(run, "scalar8")
+                    assert run.stats.execs == 512u64
+                    assert run.failures.len() == 0u64
+                    assert run.proof is verify.Proof.Sampled { .. }
+                    assert coag_ratchet("scalar8")
+                }
+            }
+        }
+    }
+}
+
+test "coag gate: decode campaign has no failures and keeps coverage" {
+    provide { std.sys.SystemFs } {
+        provide { std.sys.Clock.Live } {
+            provide { std.sys.SystemEnv } {
+                provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+                    let run: coag.campaign.Run = coag_run<DecodeTarget>("decode", 44u64, 512u64)?
+                    coag_report(run, "decode")
+                    assert run.stats.execs == 512u64
+                    assert run.failures.len() == 0u64
+                    assert run.proof is verify.Proof.Sampled { .. }
+                    assert coag_ratchet("decode")
+                }
+            }
+        }
+    }
+}

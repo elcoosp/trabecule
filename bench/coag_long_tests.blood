@@ -1,0 +1,60 @@
+/// Long coag campaigns for trabecule (not part of the default `blood test` sweep).
+/// Usage: TRABECULE_COAG_TARGET=hnsw|scalar8|decode TRABECULE_COAG_SEED=42 \
+///        TRABECULE_COAG_EXECS=8192 TRABECULE_COAG_WORKERS=8 \
+///        blood test bench/coag_long_tests.blood -k 'coag long' --show-output
+namespace trabecule
+
+priv fn coag_env_u64(name: str, fallback: u64) -> u64 needs { std.sys.Env } {
+    let raw = std.sys.Env.var(name)
+    if raw is .Some(v) { std.num.parse_u64(v) ?? fallback } else { fallback }
+}
+
+priv fn coag_env_str(name: str, fallback: str) -> str needs { std.sys.Env } {
+    let raw = std.sys.Env.var(name)
+    if raw is .Some(v) { v } else { fallback }
+}
+
+priv fn coag_opts_for(target: str, seed: u64, execs: u64, workers: u64, dir: str, ledger: str) -> coag.campaign.Options {
+    coag.campaign.Options {
+        name: "trabecule-${target}",
+        seed: seed,
+        workers: workers,
+        max_execs: execs,
+        stop_on_failure: false,
+        corpus: coag.corpus.Options { dir: dir.clone(), max_entries: 65536u64 },
+        ledger: ledger.clone(),
+    }
+}
+
+test "coag long: run one target campaign from the environment" {
+    provide { std.sys.SystemFs } {
+        provide { std.sys.Clock.Live } {
+            provide { std.sys.SystemEnv } {
+                provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+                    let target = coag_env_str("TRABECULE_COAG_TARGET", "hnsw")
+                    let seed = coag_env_u64("TRABECULE_COAG_SEED", 42u64)
+                    let execs = coag_env_u64("TRABECULE_COAG_EXECS", 4096u64)
+                    let workers = coag_env_u64("TRABECULE_COAG_WORKERS", 8u64)
+                    let dir = coag_env_str("TRABECULE_COAG_DIR", ".coag/long-${target}")
+                    let ledger = coag_env_str("TRABECULE_COAG_LEDGER", "ledger/long-${target}.jsonl")
+                    std.sys.Fs.make_dir_all(dir)?
+                    let opts = coag_opts_for(target, seed, execs, workers, dir, ledger)
+                    let run: coag.campaign.Run = if target == "scalar8" {
+                        coag.campaign.run<Scalar8Target>(opts)?
+                    } else if target == "decode" {
+                        coag.campaign.run<DecodeTarget>(opts)?
+                    } else {
+                        coag.campaign.run<HnswIndexTarget>(opts)?
+                    }
+                    let _ = dbg("coag long ${target} seed=${seed} execs=${run.stats.execs} exec_per_s=${run.stats.exec_per_s} edges=${run.ledger.edges} buckets=${run.ledger.edge_buckets} failures=${run.failures.len()}")
+                    for w in run.failures {
+                        let _ = dbg("FAIL ${w.detail} token=${w.token}")
+                    }
+                    assert run.stats.execs == execs
+                    assert run.failures.len() == 0u64
+                    assert run.proof is verify.Proof.Sampled { .. }
+                }
+            }
+        }
+    }
+}

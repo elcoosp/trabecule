@@ -99,6 +99,7 @@ pub struct Hnsw {
     priv max_level: u64
     priv head0: Vec<u32>
     priv in0: Vec<u32>
+    priv parent0: Vec<u32>
     priv up_base: Vec<u32>
     priv up_heads: Vec<u32>
     priv slot_to: Vec<u32>
@@ -157,6 +158,7 @@ pub fn Hnsw.new(cfg: Config) -> Hnsw fails { HnswError } {
         max_level: 0u64,
         head0: Vec.new(),
         in0: Vec.new(),
+        parent0: Vec.new(),
         up_base: Vec.new(),
         up_heads: Vec.new(),
         slot_to: Vec.new(),
@@ -254,6 +256,28 @@ priv fn link_push(mut h: Hnsw, node: u32, layer: u64, nb: u32) fails { HnswError
         let base = h.up_base[node.to_u64()]
         h.up_heads[(base.to_u64() + layer - 1u64)] = s
     }
+}
+
+/// Removes the first layer-0 link `node -> nb` if present, updating `in0` and recycling the slot.
+priv fn link_remove0(mut h: Hnsw, node: u32, nb: u32) -> bool {
+    let prev: u32 = NONE
+    let s = h.head0[node.to_u64()]
+    while s != NONE {
+        if h.slot_to[s.to_u64()] == nb {
+            let nx = h.slot_next[s.to_u64()]
+            if prev == NONE {
+                h.head0[node.to_u64()] = nx
+            } else {
+                h.slot_next[prev.to_u64()] = nx
+            }
+            h.in0[nb.to_u64()] -= 1u32
+            h.slot_free.push(s)
+            return true
+        }
+        prev = s
+        s = h.slot_next[s.to_u64()]
+    }
+    false
 }
 
 /// Empties `node`'s list at `layer`, recycling the old slots.
@@ -607,6 +631,7 @@ pub fn Hnsw.insert(mut h: Hnsw, id: u64, v: [f32]) -> u64 fails { HnswError } {
         h.levels.push(lv.to_u8())
         h.head0.push(NONE)
         h.in0.push(0u32)
+        h.parent0.push(NONE)
         h.up_base.push(NONE)
         if lv >= 1u64 {
             h.up_base[n.to_u64()] = h.up_heads.len().to_u32()
@@ -637,6 +662,29 @@ pub fn Hnsw.insert(mut h: Hnsw, id: u64, v: [f32]) -> u64 fails { HnswError } {
             for i in 0..cand_n { h.sel_d.push(h.scratch.rh[i].d) }
             let cap = if l == 0u64 { h.max_m0 } else { h.m }
             select_heuristic(mut h, n, cap, true)?
+            if l == 0u64 {
+                if lv > h.max_level {
+                    let old_entry = h.entry ?? NONE
+                    if old_entry != NONE {
+                        let present = false
+                        for j in 0..h.kept.len() { if h.kept[j] == old_entry { present = true } }
+                        if !present {
+                            if h.kept.len() < cap {
+                                h.kept.push(old_entry)
+                            } else if h.kept.len() > 0u64 {
+                                h.kept[cap - 1u64] = old_entry
+                            }
+                        }
+                        h.parent0[old_entry.to_u64()] = n
+                    }
+                } else {
+                    if h.kept.len() == 0u64 {
+                        let old_entry = h.entry ?? NONE
+                        if old_entry != NONE { h.kept.push(old_entry) }
+                    }
+                    if h.kept.len() > 0u64 { h.parent0[n.to_u64()] = h.kept[0] }
+                }
+            }
             h.chosen.clear()
             for i in 0..h.kept.len() { h.chosen.push(h.kept[i]) }
             link_set_chosen(mut h, n, l)?
@@ -652,11 +700,10 @@ pub fn Hnsw.insert(mut h: Hnsw, id: u64, v: [f32]) -> u64 fails { HnswError } {
                         for i in 0..h.sc_id.len() { h.sel_c.push(h.sc_id[i]) }
                         select_heuristic(mut h, nb, cap, false)?
                         if l == 0u64 {
-                            let entry_id = h.entry ?? NONE
                             let cand_n = h.sc_id.len()
                             for i in 0..cand_n {
                                 let x = h.sc_id[i]
-                                if x != entry_id && h.in0[x.to_u64()] <= 1u32 {
+                                if h.in0[x.to_u64()] <= 1u32 || h.parent0[x.to_u64()] == nb {
                                     let held = false
                                     for j in 0..h.kept.len() {
                                         if h.kept[j] == x { held = true }
@@ -669,13 +716,28 @@ pub fn Hnsw.insert(mut h: Hnsw, id: u64, v: [f32]) -> u64 fails { HnswError } {
                                             for j in 0..h.kept.len() {
                                                 if vi == cap {
                                                     let y = h.kept[j]
-                                                    if y == entry_id || h.in0[y.to_u64()] > 1u32 { vi = j }
+                                                    if h.in0[y.to_u64()] > 1u32 && h.parent0[y.to_u64()] != nb { vi = j }
                                                 }
                                             }
                                             if vi < cap {
                                                 h.kept[vi] = x
-                                            } else if n != x && !link_has(h, n, 0u64, x) && h.degree(n, 0u64) < cap {
-                                                link_push(mut h, n, 0u64, x)?
+                                            } else if n != x && !link_has(h, n, 0u64, x) {
+                                                if h.degree(n, 0u64) >= cap {
+                                                    let drop: u32 = NONE
+                                                    let s = h.head0[n.to_u64()]
+                                                    while s != NONE {
+                                                        let y = h.slot_to[s.to_u64()]
+                                                        if drop == NONE && h.parent0[y.to_u64()] != n && y != x { drop = y }
+                                                        s = h.slot_next[s.to_u64()]
+                                                    }
+                                                    if drop != NONE {
+                                                        let _ = link_remove0(mut h, n, drop)
+                                                    }
+                                                }
+                                                if h.degree(n, 0u64) < cap {
+                                                    link_push(mut h, n, 0u64, x)?
+                                                    h.parent0[x.to_u64()] = n
+                                                }
                                             }
                                         }
                                     }

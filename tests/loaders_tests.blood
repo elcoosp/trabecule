@@ -184,7 +184,7 @@ priv fn ld_bad_mapped(path: str) -> bool needs { std.sys.Fs } {
         let _ = load_mapped(path)?
         false
     } catch {
-        std.sys.IoError | std.os.Errno | StoreError.BadMagic | StoreError.BadVersion | StoreError.Truncated | StoreError.BadHash | StoreError.BadMetric | StoreError.BadFlags | StoreError.Rebuild | StoreError.DuplicateId | StoreError.Trailing => true,
+        std.sys.IoError | std.os.Errno | StoreError.BadMagic | StoreError.BadVersion | StoreError.Truncated | StoreError.BadHash | StoreError.BadMetric | StoreError.BadFlags | StoreError.BadKernel | StoreError.Rebuild | StoreError.DuplicateId | StoreError.Trailing => true,
     }
 }
 

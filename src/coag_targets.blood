@@ -1,0 +1,296 @@
+/// coag campaign targets for trabecule: HNSW insertion order, search ordering, removal and
+/// snapshot round-trip; SQ8 bounds; hostile-byte decoding. Each target is pure so it can run
+/// inside `coag.campaign.run` workers.
+namespace trabecule
+
+@overflow(wrap)
+priv fn cvec(seed: u64, dim: u64) -> Vec<f32> {
+    let v = Vec.with_capacity(dim)
+    let s = seed * 6364136223846793005u64 + 1442695040888963407u64
+    for _ in 0..dim {
+        s = s * 6364136223846793005u64 + 1442695040888963407u64
+        v.push((s >> 40u64).to_f32() / 16777216.0f32)
+    }
+    v
+}
+
+priv fn cfail(suite: str, case: str, detail: str) -> coag.campaign.Coverage {
+    let id: verify.FailureId = verify.FailureId.in_suite("trabecule.coag", suite, verify.FailureKind.Custom(case.clone()))
+    coag.campaign.Coverage.fail(id, detail.clone())
+}
+
+priv fn cedge(slot: u32, bucket: u64) -> coag.corpus.EdgeBucket {
+    coag.corpus.EdgeBucket { slot: slot, bucket: (bucket % 255u64).to_u8() }
+}
+
+priv fn csorted(hits: [Hit]) -> bool {
+    for i in 1..hits.len() {
+        if !(hits[i - 1u64].score <= hits[i].score) { return false }
+    }
+    true
+}
+
+priv fn cids_valid(hits: [Hit], inserted: [u64], removed: [u64]) -> bool {
+    for h in hits {
+        let found: bool = false
+        for id in inserted { if id == h.id { found = true } }
+        if !found { return false }
+        for id in removed { if id == h.id { return false } }
+    }
+    true
+}
+
+/// 
+@derive(Copy)
+pub struct HnswIndexTarget {}
+
+impl coag.campaign.Target for HnswIndexTarget {
+    fn name() -> str { "trabecule.hnsw_index" }
+    fn run(mut tape: std.Tape, mut ctx: coag.campaign.Ctx) -> coag.campaign.Coverage {
+        let dim: u64 = tape.uint_span(1u64, 16u64)
+        let n: u64 = tape.uint_span(1u64, 24u64)
+        let m: u64 = tape.uint_span(2u64, 8u64)
+        let efc: u64 = tape.uint_span(1u64, 32u64)
+        let k: u64 = tape.uint_span(0u64, 8u64)
+        let ef: u64 = tape.uint_span(1u64, 32u64)
+        let msel: u64 = tape.uint_span(0u64, 2u64)
+        let metric: Metric = if msel == 0u64 { .L2 } else if msel == 1u64 { .Ip } else { .Cosine }
+        let kernel: Kernel = if tape.bool() { .Simd } else { .Blas }
+        let base: u64 = tape.uint_span(1u64, 0xffff_ffffu64)
+        let do_remove: bool = tape.bool()
+        let do_snapshot: bool = tape.bool()
+        let rev: bool = tape.bool()
+        let edges: Vec<coag.corpus.EdgeBucket> = []
+        edges.push(cedge(1u32, msel))
+        edges.push(cedge(2u32, if rev { 1u64 } else { 0u64 }))
+        edges.push(cedge(3u32, if do_remove { 1u64 } else { 0u64 }))
+        edges.push(cedge(4u32, if do_snapshot { 1u64 } else { 0u64 }))
+        edges.push(cedge(5u32, if k == 0u64 { 0u64 } else if k <= n { 1u64 } else { 2u64 }))
+
+        let opened = try Hnsw.new(Config { dim: dim, metric: metric, m: m, ef_construction: efc, seed: ctx.seed, kernel: kernel })
+        let idx: Hnsw = match opened {
+            .Ok(h) => h,
+            .Err(e) => {
+                let _ = dbg("hnsw new refused valid config: ${std.text.show(e)}")
+                return cfail("hnsw", "new-refused", "Hnsw.new refused a bounded config")
+            }
+        }
+        let inserted: Vec<u64> = []
+        let data: Vec<f32> = []
+        for i in 0..n {
+            let v = cvec(base + i, dim)
+            for x in v { data.push(x) }
+            inserted.push(i * 7u64 + 3u64)
+        }
+        for step in 0..n {
+            let i = if rev { n - 1u64 - step } else { step }
+            let r = try idx.insert(inserted[i], data.view_of()[i * dim..i * dim + dim])
+            if !r.is_ok() {
+                return cfail("hnsw", "insert-refused", "insert refused a in-range vector")
+            }
+        }
+        let inv = idx.validate()
+        if !inv.ok() {
+            let _ = dbg("HN_INV seed=${ctx.seed} base=${base} dim=${dim} n=${n} m=${m} efc=${efc} metric=${std.text.show(metric)} kernel=${std.text.show(kernel)} rev=${rev} nodes=${inv.nodes} deg=${inv.degree_violations} unre=${inv.unreachable} lvl=${inv.level_violations} entry=${inv.entry_violations} asym=${inv.asymmetric_links}")
+            return cfail("hnsw", "invariants", "graph invariants violated after build")
+        }
+        edges.push(cedge(6u32, inv.nodes))
+
+        let query = cvec(base ^ 0x9e3779b97f4a7c15u64, dim)
+        let searched = try idx.search(query.view_of(), k, ef)
+        let hits: Vec<Hit> = match searched {
+            .Ok(h) => h,
+            .Err(e) => {
+                let _ = dbg("hnsw search refused valid query: ${std.text.show(e)}")
+                return cfail("hnsw", "search-refused", "search refused a valid query")
+            }
+        }
+        if hits.len() > k { return cfail("hnsw", "hit-count", "search returned more than k hits") }
+        if !csorted(hits.view_of()) { return cfail("hnsw", "score-order", "search hits are not sorted by distance") }
+        if !cids_valid(hits.view_of(), inserted.view_of(), []) {
+            return cfail("hnsw", "id-stability", "search returned an id that was never inserted")
+        }
+        if ef >= n && k > 0u64 && k <= n {
+            let truth = try idx.brute_force(query.view_of(), k)
+            match truth {
+                .Ok(t) => {
+                    let rec = recall_at(hits.view_of(), t.view_of())
+                    if rec < 1.0f64 { return cfail("hnsw", "exhaustive-recall", "ef >= n did not return the exact top-k") }
+                },
+                .Err(_) => return cfail("hnsw", "brute-force", "brute_force failed on a valid index"),
+            }
+        }
+        if do_snapshot {
+            let bytes = idx.to_bytes()
+            let back = try Hnsw.from_bytes(bytes.view_of())
+            match back {
+                .Ok(b) => {
+                    if b.len() != idx.len() || b.live_len() != idx.live_len() {
+                        return cfail("hnsw", "snapshot-size", "snapshot round-trip changed the node count")
+                    }
+                    let again = try b.search(query.view_of(), k, ef)
+                    match again {
+                        .Ok(h2) => {
+                            if h2.len() != hits.len() {
+                                return cfail("hnsw", "snapshot-hits", "snapshot round-trip changed the hit count")
+                            }
+                            for i in 0..hits.len() {
+                                if h2[i].id != hits[i].id || h2[i].score != hits[i].score {
+                                    let _ = dbg("HN_DIFF dim=${dim} n=${n} m=${m} efc=${efc} k=${k} ef=${ef} metric=${std.text.show(metric)} kernel=${std.text.show(kernel)} rev=${rev} i=${i} got=${h2[i].id}/${h2[i].score} want=${hits[i].id}/${hits[i].score}")
+                                    return cfail("hnsw", "snapshot-score", "snapshot round-trip changed search results")
+                                }
+                            }
+                        },
+                        .Err(_) => return cfail("hnsw", "snapshot-search", "search on a replayed snapshot failed"),
+                    }
+                },
+                .Err(e) => {
+                    let _ = dbg("hnsw snapshot refused: ${std.text.show(e)}")
+                    return cfail("hnsw", "snapshot-decode", "a self-produced snapshot failed to decode")
+                },
+            }
+        }
+        let removed: Vec<u64> = []
+        if do_remove && n > 0u64 {
+            let victim = inserted[n / 2u64]
+            let _ = idx.remove(victim)
+            removed.push(victim)
+            if idx.live_len() != n - 1u64 {
+                return cfail("hnsw", "remove-live", "Remove did not decrement live_len")
+            }
+            let after = try idx.search(query.view_of(), k, ef)
+            match after {
+                .Ok(h3) => {
+                    if !csorted(h3.view_of()) { return cfail("hnsw", "post-remove-order", "hits unsorted after Remove") }
+                    if !cids_valid(h3.view_of(), inserted.view_of(), removed.view_of()) {
+                        return cfail("hnsw", "post-remove-id", "a removed id came back from search")
+                    }
+                },
+                .Err(_) => return cfail("hnsw", "post-remove-search", "search failed after Remove"),
+            }
+            if !idx.validate().ok() { return cfail("hnsw", "post-remove-invariants", "graph invariants violated after Remove") }
+        }
+        coag.campaign.Coverage.hit(edges)
+    }
+}
+
+/// 
+@derive(Copy)
+pub struct Scalar8Target {}
+
+impl coag.campaign.Target for Scalar8Target {
+    fn name() -> str { "trabecule.scalar8" }
+    fn run(mut tape: std.Tape, mut ctx: coag.campaign.Ctx) -> coag.campaign.Coverage {
+        let dim: u64 = tape.uint_span(1u64, 16u64)
+        let n: u64 = tape.uint_span(1u64, 16u64)
+        let base: u64 = tape.uint_span(1u64, 0xffff_ffffu64)
+        let scale_mode: u64 = tape.uint_span(0u64, 2u64)
+        let edges: Vec<coag.corpus.EdgeBucket> = []
+        edges.push(cedge(10u32, dim))
+        edges.push(cedge(11u32, scale_mode))
+        let data: Vec<f32> = []
+        for i in 0..n {
+            let v = cvec(base + i, dim)
+            for x in v {
+                let scaled = if scale_mode == 0u64 { x } else if scale_mode == 1u64 { x * 1.0e6f32 } else { x * 1.0e-6f32 }
+                data.push(scaled)
+            }
+        }
+        let sq = try Scalar8.fit(data.view_of(), n, dim)
+        let q: Scalar8 = match sq {
+            .Ok(s) => s,
+            .Err(e) => {
+                let _ = dbg("sq8 fit refused valid matrix: ${std.text.show(e)}")
+                return cfail("scalar8", "sq8-fit", "Scalar8.fit refused a valid matrix")
+            }
+        }
+        for d in 0..dim {
+            let s = q.scales()[d]
+            if !std.f32.is_finite(s) { return cfail("scalar8", "sq8-scale-finite", "SQ8 scale not finite") }
+            if s < 0.0f32 { return cfail("scalar8", "sq8-scale", "SQ8 scale below zero") }
+        }
+        let codes = Vec.with_capacity(dim)
+        let enc = try q.encode_into(data.view_of()[0..dim], mut codes)
+        if !enc.is_ok() { return cfail("scalar8", "sq8-encode", "Scalar8.encode_into refused a valid row") }
+        if codes.len() != dim { return cfail("scalar8", "sq8-length", "SQ8 code vector length is not dim") }
+        for d in 0..dim {
+            let c = codes[d]
+            if c < -127i8 { return cfail("scalar8", "sq8-low", "SQ8 code below -127") }
+            if c > 127i8 { return cfail("scalar8", "sq8-high", "SQ8 code above 127") }
+            if q.code(0u64, d) is .None { return cfail("scalar8", "sq8-accessor", "SQ8.code(0, d) returned None in range") }
+        }
+        if q.code(n, 0u64) is .Some(_) { return cfail("scalar8", "sq8-oob", "SQ8.code past rows returned Some") }
+        if q.code(0u64, dim) is .Some(_) { return cfail("scalar8", "sq8-oob-dim", "SQ8.code past dim returned Some") }
+        let d0 = match try q.approx_l2(0u64, codes.view_of()) {
+            .Ok(d) => d,
+            .Err(_) => return cfail("scalar8", "sq8-distance", "SQ8.approx_l2 failed for row 0"),
+        }
+        if !std.f32.is_finite(d0) { return cfail("scalar8", "sq8-distance-finite", "SQ8.approx_l2 returned non-finite") }
+        if d0 < 0.0f32 { return cfail("scalar8", "sq8-distance-negative", "SQ8.approx_l2 returned a negative distance") }
+        let bad = try q.approx_l2(n, codes.view_of())
+        if bad.is_ok() { return cfail("scalar8", "sq8-row-bound", "SQ8.approx_l2 accepted an out-of-range row") }
+        let short = Vec.with_capacity(dim - 1u64)
+        let bad2 = try q.approx_l2(0u64, short.view_of())
+        if bad2.is_ok() { return cfail("scalar8", "sq8-shape", "SQ8.approx_l2 accepted a short query code") }
+        coag.campaign.Coverage.hit(edges)
+    }
+}
+
+/// 
+@derive(Copy)
+pub struct DecodeTarget {}
+
+impl coag.campaign.Target for DecodeTarget {
+    fn name() -> str { "trabecule.decode" }
+    fn run(mut tape: std.Tape, mut ctx: coag.campaign.Ctx) -> coag.campaign.Coverage {
+        let max: u64 = tape.uint_span(0u64, 512u64)
+        let raw: Vec<u8> = tape.bytes(max)
+        let bytes = raw.view_of()
+        let edges: Vec<coag.corpus.EdgeBucket> = []
+        edges.push(cedge(30u32, max))
+        let snap = try Hnsw.from_bytes(bytes)
+        match snap {
+            .Ok(h) => {
+                if h.dim() == 0u64 { return cfail("decode", "snapshot-dim", "decoded snapshot has dim 0") }
+                if !h.validate().ok() { return cfail("decode", "snapshot-invariants", "decoded snapshot breaks invariants") }
+                let again = h.to_bytes()
+                let back = try Hnsw.from_bytes(again.view_of())
+                if !back.is_ok() { return cfail("decode", "snapshot-roundtrip", "re-encoded snapshot failed to decode") }
+            },
+            .Err(_) => edges.push(cedge(31u32, 1u64)),
+        }
+        let fv = try read_fvecs(bytes)
+        match fv {
+            .Ok(v) => {
+                if v.n == 0u64 || v.dim == 0u64 { return cfail("decode", "fvecs-empty", "read_fvecs returned an empty dataset for Ok") }
+            },
+            .Err(_) => edges.push(cedge(32u32, 1u64)),
+        }
+        let iv = try read_ivecs_table(bytes)
+        match iv {
+            .Ok(v) => {
+                if v.rows == 0u64 || v.width == 0u64 { return cfail("decode", "ivecs-empty", "read_ivecs_table returned an empty table for Ok") }
+            },
+            .Err(_) => edges.push(cedge(33u32, 1u64)),
+        }
+        let gg = try gguf_matrix(bytes, "emb")
+        match gg {
+            .Ok(m) => {
+                if m.rows == 0u64 || m.dim == 0u64 { return cfail("decode", "gguf-shape", "gguf_matrix returned an empty matrix for Ok") }
+                if m.data.len() != m.rows * m.dim { return cfail("decode", "gguf-data", "gguf_matrix data length mismatch") }
+            },
+            .Err(_) => edges.push(cedge(34u32, 1u64)),
+        }
+        let ar = try arrow_vectors(bytes, "vec")
+        match ar {
+            .Ok(m) => {
+                if m.rows == 0u64 || m.dim == 0u64 { return cfail("decode", "arrow-shape", "arrow_vectors returned an empty matrix for Ok") }
+                if m.data.len() != m.rows * m.dim { return cfail("decode", "arrow-data", "arrow_vectors data length mismatch") }
+            },
+            .Err(_) => edges.push(cedge(35u32, 1u64)),
+        }
+        let _ = ctx.seed
+        coag.campaign.Coverage.hit(edges)
+    }
+}
+
