@@ -1,0 +1,523 @@
+/// Hardening regression tests: adversarial edge cases for IVF, PQ/OPQ/IVF-PQ, filters/fusion/
+/// MaxSim and sharding. Every refusal must be a typed error, never a trap.
+namespace trabecule
+
+@overflow(wrap)
+priv fn harden_mix(state: u64) -> (u64, u64) {
+    let s = state + 0x9e3779b97f4a7c15u64
+    let z = (s ^ (s >> 30u64)) * 0xbf58476d1ce4e5b9u64
+    let z2 = (z ^ (z >> 27u64)) * 0x94d049bb133111ebu64
+    (s, z2 ^ (z2 >> 31u64))
+}
+
+@overflow(wrap)
+priv fn harden_vec(seed: u64, dim: u64) -> Vec<f32> {
+    let v = Vec.with_capacity(dim)
+    let st = seed
+    for _ in 0..dim {
+        let r = harden_mix(st)
+        st = r.0
+        v.push((r.1 >> 40u64).to_f32() / 16777216.0f32)
+    }
+    v
+}
+
+@overflow(wrap)
+priv fn harden_matrix(n: u64, dim: u64, seed: u64) -> Vec<f32> {
+    let data = Vec.with_capacity(n * dim)
+    for i in 0..n {
+        let v = harden_vec(seed + i, dim)
+        for x in v { data.push(x) }
+    }
+    data
+}
+
+priv fn harden_zero_gap(a: f32, b: f32) -> f32 {
+    let d = a - b
+    if d < 0.0f32 { -d } else { d }
+}
+
+test "harden ivf config and shape edge cases" {
+    let dim: u64 = 2u64
+    let n: u64 = 12u64
+    let data = harden_matrix(n, dim, 3u64)
+    let ids = Vec.with_capacity(n)
+    for i in 0..n { ids.push(i) }
+    let empty_f32: Vec<f32> = Vec.new()
+    let empty_u64: Vec<u64> = Vec.new()
+    provide { std.tasks.PoolTasks } {
+        assert (try Ivf.build(empty_f32.view_of(), empty_u64.view_of(), IvfConfig { dim: dim, nlist: 1u64 })).is_err()
+        assert (try Ivf.build(data.view_of(), empty_u64.view_of(), IvfConfig { dim: dim, nlist: 1u64 })).is_err()
+        assert (try Ivf.build(data.view_of(), ids.view_of(), IvfConfig { dim: 0u64, nlist: 1u64 })).is_err()
+        assert (try Ivf.build(data.view_of(), ids.view_of(), IvfConfig { dim: dim, nlist: 0u64 })).is_err()
+        assert (try Ivf.build(data.view_of(), ids.view_of(), IvfConfig { dim: dim, nlist: n + 1u64 })).is_err()
+        assert (try Ivf.build(data.view_of()[0..n * dim - 1u64], ids.view_of(), IvfConfig { dim: dim, nlist: 2u64 })).is_err()
+        assert (try Ivf.build(data.view_of(), ids.view_of()[0..n - 1u64], IvfConfig { dim: dim, nlist: 2u64 })).is_err()
+        let one = harden_vec(99u64, dim)
+        let r1 = try Ivf.build(one.view_of(), [7u64], IvfConfig { dim: dim, nlist: 1u64, nprobe: 0u64 })
+        match r1 {
+            .Ok(idx) => {
+                assert idx.len() == 1u64
+                assert idx.nlist() == 1u64
+                assert idx.nprobe() == 1u64
+                assert idx.list_len(0u64) == 1u64
+                let got = idx.search(one.view_of(), 5u64, 0u64)?
+                assert got.len() == 1u64 && got[0].id == 7u64
+            },
+            .Err(e) => assert e == IvfError.KMeans,
+        }
+        let nanv = harden_matrix(n, dim, 5u64)
+        nanv[0] = std.f32.from_bits(0x7fc00000u32)
+        let rn = try Ivf.build(nanv.view_of(), ids.view_of(), IvfConfig { dim: dim, nlist: 2u64, seed: 1u64 })
+        match rn {
+            .Ok(_) => (),
+            .Err(_) => (),
+        }
+        let dup_ids = Vec.filled(n, 7u64)
+        let dup = Ivf.build(data.view_of(), dup_ids.view_of(), IvfConfig { dim: dim, nlist: 2u64, seed: 4u64 })?
+        let dg = dup.search(harden_vec(1u64, dim).view_of(), 4u64, 2u64)?
+        assert dg.len() == 4u64
+        for h in dg { assert h.id == 7u64 }
+    }
+}
+
+test "harden ivf probe fallback, clamping and list_len bounds" {
+    let dim: u64 = 4u64
+    let n: u64 = 24u64
+    let data = harden_matrix(n, dim, 17u64)
+    let ids = Vec.with_capacity(n)
+    for i in 0..n { ids.push(i + 100u64) }
+    provide { std.tasks.PoolTasks } {
+        let idx = Ivf.build(data.view_of(), ids.view_of(), IvfConfig { dim: dim, nlist: 4u64, nprobe: 2u64, seed: 6u64 })?
+        let q = harden_vec(500u64, dim)
+        let total: u64 = 0u64
+        for l in 0..4u64 { total += idx.list_len(l) }
+        assert total == n
+        assert idx.list_len(4u64) == 0u64
+        assert idx.list_len(std.u64.MAX) == 0u64
+        let g0 = idx.search(q.view_of(), 3u64, 0u64)?
+        let g2 = idx.search(q.view_of(), 3u64, 2u64)?
+        assert g0.len() == 3u64 && g2.len() == 3u64
+        for i in 0..g0.len() {
+            assert g0[i].id == g2[i].id
+            assert g0[i].score == g2[i].score
+        }
+        let gmax = idx.search(q.view_of(), 3u64, std.u64.MAX)?
+        assert gmax.len() == 3u64
+        assert idx.search(q.view_of(), 0u64, 2u64)?.len() == 0u64
+        assert idx.search(q.view_of(), std.u64.MAX, 4u64)?.len() == n
+        assert (try idx.search(harden_vec(501u64, 3u64).view_of(), 3u64, 2u64)).is_err()
+        let wide = Ivf.build(data.view_of(), ids.view_of(), IvfConfig { dim: dim, nlist: 4u64, nprobe: std.u64.MAX, seed: 6u64 })?
+        assert wide.nprobe() == std.u64.MAX
+        assert wide.search(q.view_of(), 5u64, 0u64)?.len() == 5u64
+        assert wide.search(q.view_of(), 5u64, std.u64.MAX)?.len() == 5u64
+    }
+}
+
+test "harden pq fit config and overflow edge cases" {
+    let n: u64 = 10u64
+    let dim: u64 = 4u64
+    let data = harden_matrix(n, dim, 21u64)
+    provide { std.tasks.PoolTasks } {
+        assert (try Pq.fit(data.view_of(), n, dim, 3u64, 2u64)).is_err()
+        assert (try Pq.fit(data.view_of(), n, dim, 0u64, 2u64)).is_err()
+        assert (try Pq.fit(data.view_of(), n, dim, 2u64, 0u64)).is_err()
+        assert (try Pq.fit(data.view_of(), n, dim, 2u64, 9u64)).is_err()
+        assert (try Pq.fit(data.view_of(), n, dim, 2u64, 64u64)).is_err()
+        assert (try Pq.fit(data.view_of(), n, dim, 2u64, std.u64.MAX)).is_err()
+        assert (try Pq.fit(data.view_of(), n, dim, 2u64, 4u64)).is_err()
+        assert (try Pq.fit(data.view_of(), n + 1u64, dim, 2u64, 1u64)).is_err()
+        assert (try Pq.fit(data.view_of(), std.u64.MAX, 2u64, 2u64, 1u64)).is_err()
+        assert (try Pq.fit(data.view_of(), 0u64, dim, 2u64, 1u64)).is_err()
+        assert (try Pq.fit(data.view_of(), 1u64, dim, 2u64, 1u64)).is_err()
+        let empty: Vec<f32> = Vec.new()
+        assert (try Pq.fit(empty.view_of(), 1u64, dim, 2u64, 1u64)).is_err()
+        let one = Pq.fit_seeded(data.view_of(), n, dim, 2u64, 1u64, 5u64)?
+        assert one.k() == 2u64
+        let full = Pq.fit_seeded(data.view_of(), n, dim, dim, 2u64, 5u64)?
+        assert full.sub_dim() == 1u64
+        assert full.bytes_per_vector() == dim
+        let q = harden_vec(700u64, dim)
+        assert full.search(q.view_of(), 3u64)?.len() == 3u64
+        let nanv = harden_matrix(n, dim, 21u64)
+        nanv[0] = std.f32.from_bits(0x7fc00000u32)
+        let rn = try Pq.fit_seeded(nanv.view_of(), n, dim, 2u64, 2u64, 5u64)
+        match rn {
+            .Ok(_) => (),
+            .Err(_) => (),
+        }
+    }
+}
+
+test "harden pq table resizing, out-of-range approx and search bounds" {
+    let n: u64 = 10u64
+    let dim: u64 = 4u64
+    let subs: u64 = 2u64
+    let data = harden_matrix(n, dim, 31u64)
+    provide { std.tasks.PoolTasks } {
+        let pq = Pq.fit_seeded(data.view_of(), n, dim, subs, 2u64, 7u64)?
+        let q = harden_vec(800u64, dim)
+        let short = Vec.filled(3u64, 9.0f32)
+        pq.build_table(q.view_of(), mut short)?
+        assert short.len() == subs * pq.k()
+        let fresh = Vec.with_capacity(subs * pq.k())
+        pq.build_table(q.view_of(), mut fresh)?
+        for i in 0..fresh.len() { assert short[i] == fresh[i] }
+        let long = Vec.filled(subs * pq.k() + 9u64, 9.0f32)
+        pq.build_table(q.view_of(), mut long)?
+        assert long.len() == subs * pq.k()
+        for i in 0..fresh.len() { assert long[i] == fresh[i] }
+        assert (try pq.build_table(harden_vec(801u64, 3u64).view_of(), mut fresh)).is_err()
+        assert pq.approx_l2(n, fresh.view_of()) == PQ_OUT_OF_RANGE
+        assert pq.approx_l2(std.u64.MAX, fresh.view_of()) == PQ_OUT_OF_RANGE
+        assert pq.approx_l2(0u64, fresh.view_of()[0..0]) == PQ_OUT_OF_RANGE
+        let good = pq.approx_l2(0u64, fresh.view_of())
+        assert good < PQ_OUT_OF_RANGE && good >= 0.0f32
+        assert pq.search(q.view_of(), 0u64)?.len() == 0u64
+        assert pq.search(q.view_of(), n + 5u64)?.len() == n
+        assert pq.search(q.view_of(), std.u64.MAX)?.len() == n
+        assert (try pq.search(harden_vec(802u64, 3u64).view_of(), 3u64)).is_err()
+        assert pq.search_rerank(data.view_of(), q.view_of(), 0u64, 0u64)?.len() == 0u64
+        assert pq.search_rerank(data.view_of(), q.view_of(), std.u64.MAX, 0u64)?.len() == n
+        assert pq.search_rerank(data.view_of(), q.view_of(), 3u64, 0u64)?.len() == 3u64
+        assert (try pq.search_rerank(data.view_of()[0..n * dim - 1u64], q.view_of(), 3u64, 4u64)).is_err()
+        assert (try pq.search_rerank(data.view_of(), harden_vec(803u64, 3u64).view_of(), 3u64, 4u64)).is_err()
+    }
+}
+
+test "harden ivfpq build and search edge cases" {
+    let n: u64 = 12u64
+    let dim: u64 = 4u64
+    let data = harden_matrix(n, dim, 41u64)
+    let ids = Vec.with_capacity(n)
+    for i in 0..n { ids.push(i) }
+    let empty_f32: Vec<f32> = Vec.new()
+    let empty_u64: Vec<u64> = Vec.new()
+    provide { std.tasks.PoolTasks } {
+        let cfg = IvfPqConfig { dim: dim, nlist: 2u64, nprobe: 1u64, subspaces: 2u64, nbits: 2u64, seed: 9u64 }
+        assert (try IvfPq.build(empty_f32.view_of(), empty_u64.view_of(), cfg)).is_err()
+        assert (try IvfPq.build(data.view_of(), ids.view_of()[0..n - 1u64], cfg)).is_err()
+        assert (try IvfPq.build(data.view_of(), ids.view_of(), IvfPqConfig { dim: dim, nlist: 0u64, subspaces: 2u64, nbits: 2u64 })).is_err()
+        assert (try IvfPq.build(data.view_of(), ids.view_of(), IvfPqConfig { dim: dim, nlist: n + 1u64, subspaces: 2u64, nbits: 2u64 })).is_err()
+        assert (try IvfPq.build(data.view_of(), ids.view_of(), IvfPqConfig { dim: dim, nlist: 2u64, subspaces: 2u64, nbits: std.u64.MAX })).is_err()
+        assert (try IvfPq.build(data.view_of(), ids.view_of(), IvfPqConfig { dim: dim, nlist: 2u64, subspaces: 2u64, nbits: 4u64 })).is_err()
+        let idx = IvfPq.build(data.view_of(), ids.view_of(), cfg)?
+        for l in 0..2u64 { assert idx.list_len(l) <= n }
+        assert idx.list_len(2u64) == 0u64
+        assert idx.list_len(std.u64.MAX) == 0u64
+        let q = harden_vec(910u64, dim)
+        assert idx.search(q.view_of(), 0u64, 2u64)?.len() == 0u64
+        assert idx.search(q.view_of(), n + 5u64, 2u64)?.len() == n
+        assert idx.search(q.view_of(), std.u64.MAX, 2u64)?.len() == n
+        let g0 = idx.search(q.view_of(), 4u64, 0u64)?
+        let g1 = idx.search(q.view_of(), 4u64, 1u64)?
+        assert g0.len() == 4u64 && g1.len() == 4u64
+        for i in 0..g0.len() { assert g0[i].id == g1[i].id }
+        assert idx.search(q.view_of(), 4u64, std.u64.MAX)?.len() == 4u64
+        assert (try idx.search(harden_vec(911u64, 3u64).view_of(), 3u64, 2u64)).is_err()
+        assert idx.search_rerank(data.view_of(), q.view_of(), 0u64, 2u64, 0u64)?.len() == 0u64
+        assert idx.search_rerank(data.view_of(), q.view_of(), std.u64.MAX, 2u64, 0u64)?.len() == n
+        assert (try idx.search_rerank(data.view_of()[0..n * dim - 1u64], q.view_of(), 3u64, 2u64, 4u64)).is_err()
+    }
+}
+
+test "harden opq fit, determinism and search edges" {
+    let n: u64 = 12u64
+    let dim: u64 = 4u64
+    let data = harden_matrix(n, dim, 51u64)
+    provide { std.tasks.PoolTasks } {
+        let empty: Vec<f32> = Vec.new()
+        assert (try Opq.fit(empty.view_of(), 0u64, dim, 2u64, 1u64)).is_err()
+        assert (try Opq.fit(data.view_of(), 1u64, dim, 2u64, 1u64)).is_err()
+        assert (try Opq.fit(data.view_of(), 2u64, dim, 2u64, 2u64)).is_err()
+        assert (try Opq.fit(data.view_of(), n, dim, 3u64, 1u64)).is_err()
+        assert (try Opq.fit(data.view_of(), n, dim, 2u64, std.u64.MAX)).is_err()
+        assert (try Opq.fit(data.view_of(), std.u64.MAX, 2u64, 1u64, 1u64)).is_err()
+        let a = Opq.fit_seeded(data.view_of(), n, dim, 2u64, 1u64, 13u64)?
+        let b = Opq.fit_seeded(data.view_of(), n, dim, 2u64, 1u64, 13u64)?
+        assert a.iterations() == OPQ_REFINE_ITERS
+        for i in 0..a.rot().len() { assert a.rot()[i] == b.rot()[i] }
+        for i in 0..a.mean().len() { assert a.mean()[i] == b.mean()[i] }
+        let q = harden_vec(950u64, dim)
+        let tbl = Vec.with_capacity(3u64)
+        a.build_table(q.view_of(), mut tbl)?
+        assert tbl.len() == 2u64 * 2u64
+        assert (try a.build_table(harden_vec(951u64, 3u64).view_of(), mut tbl)).is_err()
+        assert a.approx_l2(n, tbl.view_of()) == PQ_OUT_OF_RANGE
+        assert a.approx_l2(0u64, tbl.view_of()[0..0]) == PQ_OUT_OF_RANGE
+        assert a.search(q.view_of(), 0u64)?.len() == 0u64
+        assert a.search(q.view_of(), n + 4u64)?.len() == n
+        assert a.search(q.view_of(), std.u64.MAX)?.len() == n
+        assert (try a.search(harden_vec(952u64, 3u64).view_of(), 3u64)).is_err()
+        assert a.search_rerank(data.view_of(), q.view_of(), 0u64, 0u64)?.len() == 0u64
+        assert a.search_rerank(data.view_of(), q.view_of(), std.u64.MAX, 0u64)?.len() == n
+        assert (try a.search_rerank(data.view_of()[0..n * dim - 1u64], q.view_of(), 3u64, 4u64)).is_err()
+    }
+}
+
+test "harden allow bitset logical bounds and from_tags mismatches" {
+    let a = Allow.none(10u64)
+    Allow.set(mut a, 9u64)
+    Allow.set(mut a, 10u64)
+    Allow.set(mut a, 15u64)
+    Allow.set(mut a, std.u64.MAX)
+    assert Allow.count(a) == 1u64
+    assert Allow.has(a, 9u64)
+    assert !Allow.has(a, 10u64)
+    assert !Allow.has(a, 15u64)
+    let all = Allow.all(9u64)
+    assert Allow.count(all) == 9u64
+    assert Allow.has(all, 8u64)
+    assert !Allow.has(all, 9u64)
+    Allow.set(mut all, 9u64)
+    Allow.set(mut all, 12u64)
+    assert Allow.count(all) == 9u64
+    let zero_allow = Allow.all(0u64)
+    assert Allow.count(zero_allow) == 0u64
+    assert !Allow.has(zero_allow, 0u64)
+    let dim: u64 = 2u64
+    let idx = Hnsw.new(Config { dim: dim, m: 4u64, ef_construction: 8u64, seed: 1u64 })?
+    for i in 0..6u64 {
+        idx.insert(i, harden_vec(200u64 + i, dim).view_of())?
+    }
+    let tags_short: [u64; 3] = [1u64, 1u64, 1u64]
+    let a_short = Allow.from_tags(idx, tags_short, 1u64)
+    assert Allow.count(a_short) == 3u64
+    assert !Allow.has(a_short, 3u64)
+    let tags_long: [u64; 10] = [1u64, 0u64, 1u64, 0u64, 1u64, 0u64, 1u64, 1u64, 1u64, 1u64]
+    let a_long = Allow.from_tags(idx, tags_long, 1u64)
+    assert Allow.count(a_long) == 3u64
+    let all_req = Allow.from_tags(idx, tags_short, 0u64)
+    assert Allow.count(all_req) == 3u64
+}
+
+test "harden filtered search empty allow, k=0, ef=0 and huge k" {
+    let dim: u64 = 4u64
+    let n: u64 = 24u64
+    let idx = Hnsw.new(Config { dim: dim, m: 4u64, ef_construction: 24u64, seed: 23u64 })?
+    for i in 0..n {
+        idx.insert(i, harden_vec(300u64 + i, dim).view_of())?
+    }
+    let q = harden_vec(1000u64, dim)
+    let none = Allow.none(n)
+    let all = Allow.all(n)
+    let two = Allow.none(n)
+    Allow.set(mut two, 1u64)
+    Allow.set(mut two, 15u64)
+    let got: Vec<Hit> = Vec.new()
+    idx.search_filtered(q.view_of(), 5u64, 64u64, none, mut got)?
+    assert got.len() == 0u64
+    idx.search_filtered(q.view_of(), 0u64, 64u64, all, mut got)?
+    assert got.len() == 0u64
+    idx.search_filtered(q.view_of(), 5u64, 0u64, all, mut got)?
+    assert got.len() == 5u64
+    idx.search_filtered(q.view_of(), std.u64.MAX, 0u64, all, mut got)?
+    assert got.len() == n
+    idx.search_filtered(q.view_of(), std.u64.MAX, std.u64.MAX, all, mut got)?
+    assert got.len() == n
+    idx.search_filtered(q.view_of(), 10u64, 32u64, two, mut got)?
+    assert got.len() == 2u64
+    for h in got { assert h.id == 1u64 || h.id == 15u64 }
+    idx.search_filtered(q.view_of(), std.u64.MAX, 32u64, two, mut got)?
+    assert got.len() == 2u64
+    assert idx.search_filtered_scan(q.view_of(), 5u64, none)?.len() == 0u64
+    assert idx.search_filtered_scan(q.view_of(), 0u64, all)?.len() == 0u64
+    assert idx.search_filtered_scan(q.view_of(), std.u64.MAX, all)?.len() == n
+    assert idx.search_filtered_scan(q.view_of(), std.u64.MAX, two)?.len() == 2u64
+    assert (try idx.search_filtered(harden_vec(1001u64, 3u64).view_of(), 3u64, 8u64, all, mut got)).is_err()
+    assert (try idx.search_filtered_scan(harden_vec(1001u64, 3u64).view_of(), 3u64, all)).is_err()
+}
+
+test "harden rrf_fuse empty, k=0, duplicates and extreme rrf_k" {
+    let empty_dense: Vec<Hit> = Vec.new()
+    let empty_ids: Vec<u64> = Vec.new()
+    let empty_sc: Vec<f32> = Vec.new()
+    assert rrf_fuse(empty_dense.view_of(), empty_ids.view_of(), empty_sc.view_of(), 5u64, 60u64).len() == 0u64
+    assert rrf_fuse(empty_dense.view_of(), empty_ids.view_of(), empty_sc.view_of(), 0u64, 60u64).len() == 0u64
+    let dense: [Hit; 2] = [Hit { id: 1u64, score: 0.1f32 }, Hit { id: 2u64, score: 0.2f32 }]
+    let sids: [u64; 3] = [1u64, 1u64, 2u64]
+    let ssc: [f32; 3] = [0.9f32, 0.8f32, 0.7f32]
+    assert rrf_fuse(dense, sids, ssc, 0u64, 60u64).len() == 0u64
+    let fused = rrf_fuse(dense, sids, ssc, 10u64, 60u64)
+    assert fused.len() == 2u64
+    assert fused[0].id == 1u64
+    assert fused[1].id == 2u64
+    let want1 = (1.0f64 / 61.0f64 + 1.0f64 / 61.0f64 + 1.0f64 / 62.0f64).to_f32()
+    let want2 = (1.0f64 / 62.0f64 + 1.0f64 / 63.0f64).to_f32()
+    assert (fused[0].score - want1).abs() < 1.0e-6f32
+    assert (fused[1].score - want2).abs() < 1.0e-6f32
+    let z = rrf_fuse(dense, sids, ssc, 10u64, 0u64)
+    assert z.len() == 2u64
+    assert z[0].score > 0.0f32
+    let huge = rrf_fuse(dense, sids, ssc, 10u64, std.u64.MAX)
+    assert huge.len() == 2u64
+    assert huge[0].score > 0.0f32
+    let mism_ids: [u64; 3] = [5u64, 6u64, 7u64]
+    let mism_sc: [f32; 1] = [0.5f32]
+    assert rrf_fuse(empty_dense.view_of(), mism_ids, mism_sc, 10u64, 60u64).len() == 1u64
+    assert rrf_fuse(dense, mism_ids, ssc, 10u64, 60u64).len() == 5u64
+    assert rrf_fuse(dense, sids, ssc, 1u64, 60u64).len() == 1u64
+}
+
+test "harden maxsim empty and mismatched token shapes" {
+    let q: [f32; 4] = [1.0f32, 0.0f32, 0.0f32, 1.0f32]
+    let d: [f32; 4] = [1.0f32, 0.0f32, 0.5f32, 0.5f32]
+    assert maxsim(q, 0u64, d, 2u64, 2u64) == 0.0f32
+    assert maxsim(q, 2u64, d, 0u64, 2u64) == 0.0f32
+    assert maxsim(q, 2u64, d, 2u64, 0u64) == 0.0f32
+    let empty: Vec<f32> = Vec.new()
+    assert maxsim(q, 2u64, empty.view_of(), 1u64, 2u64) == 0.0f32
+    assert maxsim(empty.view_of(), 2u64, d, 2u64, 2u64) == 0.0f32
+    let q_small: [f32; 2] = [1.0f32, 0.0f32]
+    let partial: [f32; 3] = [1.0f32, 0.0f32, 0.5f32]
+    let s = maxsim(q[0..2], 10u64, partial, 10u64, 2u64)
+    assert (s - 1.0f32).abs() < 1.0e-5f32
+    let s2 = maxsim(q_small, std.u64.MAX, d[0..2], std.u64.MAX, 2u64)
+    assert (s2 - 1.0f32).abs() < 1.0e-5f32
+    let s3 = maxsim(q, 2u64, d, 2u64, 3u64)
+    assert s3 >= 0.0f32
+}
+
+test "harden rerank_maxsim inconsistent offsets and ids" {
+    let q: [f32; 4] = [1.0f32, 0.0f32, 0.0f32, 1.0f32]
+    let docs: [f32; 6] = [1.0f32, 0.0f32, 0.0f32, 1.0f32, 0.2f32, 0.2f32]
+    let ids: [u64; 2] = [10u64, 20u64]
+    let offsets: [u64; 3] = [0u64, 2u64, 3u64]
+    assert rerank_maxsim(q, 0u64, 2u64, docs, offsets, ids, 5u64).len() == 0u64
+    assert rerank_maxsim(q, 2u64, 0u64, docs, offsets, ids, 5u64).len() == 0u64
+    assert rerank_maxsim(q, 2u64, 2u64, docs, offsets, ids, 0u64).len() == 0u64
+    let one_off: [u64; 1] = [0u64]
+    assert rerank_maxsim(q, 2u64, 2u64, docs, one_off, ids, 5u64).len() == 0u64
+    let huge_off: [u64; 3] = [std.u64.MAX, std.u64.MAX, std.u64.MAX]
+    let huge = rerank_maxsim(q, 2u64, 2u64, docs, huge_off, ids, 5u64)
+    assert huge.len() == 2u64
+    for h in huge { assert h.score == 0.0f32 }
+    let rev: [u64; 3] = [2u64, 1u64, 0u64]
+    let rev_r = rerank_maxsim(q, 2u64, 2u64, docs, rev, ids, 5u64)
+    assert rev_r.len() == 2u64
+    for h in rev_r { assert h.score == 0.0f32 }
+    let past: [u64; 3] = [100u64, 200u64, 300u64]
+    let past_r = rerank_maxsim(q, 2u64, 2u64, docs, past, ids, 5u64)
+    assert past_r.len() == 2u64
+    for h in past_r { assert h.score == 0.0f32 }
+    let short_ids: [u64; 1] = [77u64]
+    assert rerank_maxsim(q, 2u64, 2u64, docs, offsets, short_ids, 5u64).len() == 1u64
+    let short_ids_out = rerank_maxsim(q, 2u64, 2u64, docs, offsets, short_ids, 5u64)
+    assert short_ids_out[0].id == 77u64
+    assert rerank_maxsim(q, 2u64, 2u64, docs, offsets, ids, std.u64.MAX).len() == 2u64
+}
+
+test "harden shard build, search bounds and duplicate id dedupe" {
+    let dim: u64 = 4u64
+    let n: u64 = 24u64
+    let data = harden_matrix(n, dim, 61u64)
+    let ids = Vec.with_capacity(n)
+    for i in 0..n { ids.push(i) }
+    let cfg = Config { dim: dim, m: 4u64, ef_construction: 24u64, seed: 29u64 }
+    let q = harden_vec(1100u64, dim)
+    let empty: Vec<f32> = Vec.new()
+    let empty_ids: Vec<u64> = Vec.new()
+    provide { std.tasks.PoolTasks } {
+        assert (try Sharded.build(empty.view_of(), empty_ids.view_of(), cfg, 1u64)).is_err()
+        assert (try Sharded.build(data.view_of(), ids.view_of(), cfg, 0u64)).is_err()
+        assert (try Sharded.build(data.view_of(), ids.view_of(), cfg, n + 1u64)).is_err()
+        assert (try Sharded.build(data.view_of(), ids.view_of()[0..n - 1u64], cfg, 2u64)).is_err()
+        assert (try Sharded.build(data.view_of(), ids.view_of(), Config { dim: 0u64 }, 2u64)).is_err()
+        assert (try Sharded.build(data.view_of()[0..n * dim - 1u64], ids.view_of(), cfg, 2u64)).is_err()
+        let idx = Sharded.build(data.view_of(), ids.view_of(), cfg, 4u64)?
+        assert idx.nshards() == 4u64
+        assert idx.len() == n
+        assert idx.dim() == dim
+        assert idx.search(q.view_of(), 0u64, 16u64)?.len() == 0u64
+        assert idx.search(q.view_of(), n + 10u64, 16u64)?.len() == n
+        assert idx.search(q.view_of(), std.u64.MAX, 16u64)?.len() == n
+        assert idx.search(q.view_of(), 5u64, 0u64)?.len() == 5u64
+        assert (try idx.search(harden_vec(1101u64, 3u64).view_of(), 5u64, 16u64)).is_err()
+        let one = Sharded.build(data.view_of(), ids.view_of(), cfg, 1u64)?
+        assert one.nshards() == 1u64
+        assert one.search(q.view_of(), 5u64, 16u64)?.len() == 5u64
+        let dup_ids = Vec.with_capacity(n)
+        for i in 0..n { dup_ids.push(i % 3u64) }
+        let dup = Sharded.build(data.view_of(), dup_ids.view_of(), cfg, 4u64)?
+        let all_dups = dup.search(q.view_of(), n, n)?
+        assert all_dups.len() == 3u64
+        let seen = Vec.filled(3u64, 0u8)
+        for h in all_dups {
+            assert h.id < 3u64
+            assert seen[h.id] == 0u8
+            seen[h.id] = 1u8
+        }
+        for v in seen { assert v == 1u8 }
+        let huge_k = dup.search(q.view_of(), std.u64.MAX, n)?
+        assert huge_k.len() == 3u64
+    }
+}
+
+test "harden seeded config sweep always returns typed results" {
+    let dim: u64 = 4u64
+    let n: u64 = 8u64
+    let data = harden_matrix(n, dim, 71u64)
+    let ids = Vec.with_capacity(n)
+    for i in 0..n { ids.push(i) }
+    let vals: [u64; 8] = [0u64, 1u64, 2u64, 4u64, 8u64, 9u64, std.u64.MAX - 1u64, std.u64.MAX]
+    let checked: u64 = 0u64
+    provide { std.tasks.PoolTasks } {
+        for i in 0..vals.len() {
+            let a = vals[i]
+            let b = vals[(i + 3u64) % vals.len()]
+            let c = vals[(i + 5u64) % vals.len()]
+            let subs = if a == 0u64 { 1u64 } else if a > dim { dim } else { a }
+            let bits = if b == 0u64 { 1u64 } else if b > 8u64 { b } else { b }
+            let nlist = if c == 0u64 { 1u64 } else if c > n { n } else { c }
+            let r1 = try Pq.fit(data.view_of(), n, dim, subs, bits)
+            match r1 {
+                .Ok(_) => checked += 1u64,
+                .Err(_) => (),
+            }
+            let r2 = try Pq.fit(data.view_of(), a, dim, subs, bits)
+            match r2 {
+                .Ok(_) => checked += 1u64,
+                .Err(_) => (),
+            }
+            let r3 = try Opq.fit(data.view_of(), n, dim, subs, bits)
+            match r3 {
+                .Ok(_) => checked += 1u64,
+                .Err(_) => (),
+            }
+            let r4 = try Ivf.build(data.view_of(), ids.view_of(), IvfConfig {
+                dim: dim,
+                nlist: nlist,
+                nprobe: c,
+                seed: i,
+            })
+            match r4 {
+                .Ok(_) => checked += 1u64,
+                .Err(_) => (),
+            }
+            let r5 = try IvfPq.build(data.view_of(), ids.view_of(), IvfPqConfig {
+                dim: dim,
+                nlist: nlist,
+                nprobe: c,
+                subspaces: subs,
+                nbits: bits,
+                seed: i,
+            })
+            match r5 {
+                .Ok(_) => checked += 1u64,
+                .Err(_) => (),
+            }
+            let ns = if c == 0u64 { 1u64 } else if c > n { n } else { c }
+            let r6 = try Sharded.build(data.view_of(), ids.view_of(), Config {
+                dim: dim,
+                m: 4u64,
+                ef_construction: 8u64,
+                seed: i,
+            }, ns)
+            match r6 {
+                .Ok(_) => checked += 1u64,
+                .Err(_) => (),
+            }
+        }
+    }
+    assert checked > 0u64 && checked <= 6u64 * vals.len()
+}

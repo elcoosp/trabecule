@@ -65,7 +65,7 @@ pub fn Ivf.build(data: [f32], ids: [u64], cfg: IvfConfig) -> Ivf needs { std.tas
         dim: cfg.dim,
         metric: cfg.metric,
         nlist: k,
-        nprobe: if cfg.nprobe == 0u64 { 1u64 } else { cfg.nprobe },
+        nprobe: if cfg.nprobe == 0u64 { 1u64 } else { cfg.nprobe }, // 0 means "use default 1"
         centroids: centroids,
         head: head,
         next: next,
@@ -98,6 +98,7 @@ pub fn Ivf.centroid(x: Ivf, c: u64) -> [f32] from { x } {
 }
 
 pub fn Ivf.list_len(x: Ivf, c: u64) -> u64 {
+    if c >= x.nlist { return 0u64 }
     let n: u64 = 0u64
     let p = x.head[c]
     while p != 4294967295u32 {
@@ -108,10 +109,13 @@ pub fn Ivf.list_len(x: Ivf, c: u64) -> u64 {
 }
 
 /// Top-`k` nearest rows by scanning the `nprobe` centroids closest to `query`.
+/// `nprobe == 0` falls back to the index's configured default; any `nprobe` is clamped to
+/// `nlist`, so `nprobe >= nlist` scans every list (brute force).
 pub fn Ivf.search(x: Ivf, query: [f32], k: u64, nprobe: u64) -> Vec<Hit> fails { IvfError } {
     if query.len() != x.dim { fail IvfError.Shape { len: query.len(), dim: x.dim } }
-    let hits = Vec.with_capacity(k)
-    if x.ids.len() == 0u64 || k == 0u64 { return hits }
+    let total = x.ids.len()
+    let hits = Vec.with_capacity(if k < total { k } else { total })
+    if total == 0u64 || k == 0u64 { return hits }
     let probe = if nprobe == 0u64 { x.nprobe } else { nprobe }
     let probe_eff = if probe > x.nlist { x.nlist } else { probe }
     provide { blas.Ref } {

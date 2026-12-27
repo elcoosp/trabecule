@@ -64,7 +64,7 @@ pub fn Pq.fit(data: [f32], rows: u64, dim: u64, subspaces: u64, nbits: u64) -> P
 /// Fits `subspaces` k-means codebooks of `2^nbits` centroids each, then encodes every row by its
 /// nearest centroid per subspace.
 pub fn Pq.fit_seeded(data: [f32], rows: u64, dim: u64, subspaces: u64, nbits: u64, seed: u64) -> Pq needs { std.tasks.Tasks } fails { PqError } {
-    if dim == 0u64 || rows == 0u64 || data.len() != rows * dim {
+    if dim == 0u64 || rows == 0u64 || data.len() % dim != 0u64 || data.len() / dim != rows {
         fail PqError.Shape { len: data.len(), dim: dim }
     }
     if subspaces == 0u64 || dim % subspaces != 0u64 {
@@ -185,8 +185,15 @@ pub fn Pq.build_table(pq: Pq, query: [f32], mut table: Vec<f32>) fails { PqError
     }
 }
 
+/// Score returned by [[Pq.approx_l2]] / [[Opq.approx_l2]] when `row` or `table` is out of range.
+pub const PQ_OUT_OF_RANGE: f32 = 3.4028235e38f32
+
 /// Asymmetric squared L2 distance between row `row` and a query, from its precomputed `table`.
+/// Returns [[PQ_OUT_OF_RANGE]] instead of trapping when `row >= rows` or `table` is too short.
 pub fn Pq.approx_l2(pq: Pq, row: u64, table: [f32]) -> f32 {
+    if row >= pq.rows || pq.k > std.u64.MAX / pq.subspaces || table.len() < pq.subspaces * pq.k {
+        return PQ_OUT_OF_RANGE
+    }
     let base = row * pq.subspaces
     let acc: f32 = 0.0
     for s in 0..pq.subspaces {
@@ -224,7 +231,7 @@ priv fn insert_top(mut best: Vec<Candidate>, c: Candidate, k: u64) {
 pub fn Pq.search(pq: Pq, query: [f32], k: u64) -> Vec<Candidate> fails { PqError } {
     let table = Vec.with_capacity(pq.subspaces * pq.k)
     pq.build_table(query, mut table)?
-    let best = Vec.with_capacity(k)
+    let best = Vec.with_capacity(if k < pq.rows { k } else { pq.rows })
     for row in 0..pq.rows {
         let score = pq.approx_l2(row, table.view_of())
         insert_top(mut best, Candidate { row: row, score: score }, k)
@@ -236,11 +243,12 @@ pub fn Pq.search(pq: Pq, query: [f32], k: u64) -> Vec<Candidate> fails { PqError
 /// `data`, returning the exact top-`k`.
 pub fn Pq.search_rerank(pq: Pq, data: [f32], query: [f32], k: u64, candidates: u64) -> Vec<Candidate> fails { PqError } {
     if data.len() != pq.rows * pq.dim { fail PqError.Shape { len: data.len(), dim: pq.dim } }
-    let take = if candidates == 0u64 { k } else { candidates }
+    let k_eff = if k < pq.rows { k } else { pq.rows }
+    let take = if candidates == 0u64 { k_eff } else { candidates }
     let approx = pq.search(query, take)?
     let rows = Vec.with_capacity(approx.len())
     for c in approx { rows.push(c.row) }
-    rerank_l2(data, pq.dim, query, rows.view_of(), k)
+    rerank_l2(data, pq.dim, query, rows.view_of(), k_eff)
 }
 
 /// IVF-PQ build knobs: `nlist` coarse k-means lists, `nprobe` lists probed by default, and the
@@ -386,6 +394,7 @@ pub fn IvfPq.codebooks(x: IvfPq) -> [f32] from { x } {
 
 /// Number of rows in inverted list `c`.
 pub fn IvfPq.list_len(x: IvfPq, c: u64) -> u64 {
+    if c >= x.nlist { return 0u64 }
     let n: u64 = 0u64
     let p = x.head[c]
     while p != NONE {
@@ -400,7 +409,7 @@ pub fn IvfPq.list_len(x: IvfPq, c: u64) -> u64 {
 /// `query - centroid[c]`, so one table is built per probed list (not one shared per query).
 priv fn ivfpq_search_rows(x: IvfPq, query: [f32], k: u64, nprobe: u64) -> Vec<Candidate> fails { PqError } {
     if query.len() != x.dim { fail PqError.Shape { len: query.len(), dim: x.dim } }
-    let best = Vec.with_capacity(k)
+    let best = Vec.with_capacity(if k < x.rows { k } else { x.rows })
     if x.rows == 0u64 || k == 0u64 { return best }
     let probe = if nprobe == 0u64 { x.nprobe } else { nprobe }
     let probe_eff = if probe > x.nlist { x.nlist } else { probe }
@@ -460,11 +469,12 @@ pub fn IvfPq.search(x: IvfPq, query: [f32], k: u64, nprobe: u64) -> Vec<Hit> fai
 /// `data` (`rows * dim`), returning the exact top-`k` hits.
 pub fn IvfPq.search_rerank(x: IvfPq, data: [f32], query: [f32], k: u64, nprobe: u64, candidates: u64) -> Vec<Hit> fails { PqError } {
     if data.len() != x.rows * x.dim { fail PqError.Shape { len: data.len(), dim: x.dim } }
-    let take = if candidates == 0u64 { k } else { candidates }
+    let k_eff = if k < x.rows { k } else { x.rows }
+    let take = if candidates == 0u64 { k_eff } else { candidates }
     let approx = ivfpq_search_rows(x, query, take, nprobe)?
     let rows = Vec.with_capacity(approx.len())
     for c in approx { rows.push(c.row) }
-    let ranked = rerank_l2(data, x.dim, query, rows.view_of(), k)
+    let ranked = rerank_l2(data, x.dim, query, rows.view_of(), k_eff)
     let hits = Vec.with_capacity(ranked.len())
     for c in ranked {
         hits.push(Hit { id: x.ids[c.row], score: c.score })
@@ -727,7 +737,7 @@ pub fn Opq.fit_seeded(data: [f32], rows: u64, dim: u64, subspaces: u64, nbits: u
 }
 
 priv fn opq_fit_with(data: [f32], rows: u64, dim: u64, subspaces: u64, nbits: u64, seed: u64, iters: u64) -> Opq needs { std.tasks.Tasks } fails { PqError } {
-    if dim == 0u64 || rows < 2u64 || data.len() != rows * dim {
+    if dim == 0u64 || rows < 2u64 || data.len() % dim != 0u64 || data.len() / dim != rows {
         fail PqError.Shape { len: data.len(), dim: dim }
     }
     if subspaces == 0u64 || dim % subspaces != 0u64 {
@@ -885,9 +895,10 @@ pub fn Opq.search(opq: Opq, query: [f32], k: u64) -> Vec<Candidate> fails { PqEr
 /// original `data` and `query` (L2 is invariant under the orthogonal rotation and shift).
 pub fn Opq.search_rerank(opq: Opq, data: [f32], query: [f32], k: u64, candidates: u64) -> Vec<Candidate> fails { PqError } {
     if data.len() != opq.rows * opq.dim { fail PqError.Shape { len: data.len(), dim: opq.dim } }
-    let take = if candidates == 0u64 { k } else { candidates }
+    let k_eff = if k < opq.rows { k } else { opq.rows }
+    let take = if candidates == 0u64 { k_eff } else { candidates }
     let approx = opq.search(query, take)?
     let rows = Vec.with_capacity(approx.len())
     for c in approx { rows.push(c.row) }
-    rerank_l2(data, opq.dim, query, rows.view_of(), k)
+    rerank_l2(data, opq.dim, query, rows.view_of(), k_eff)
 }
