@@ -194,7 +194,7 @@ byte-for-byte (`store_tests.blood`), and `content_hash` is the address of that p
   and usearch 2.23.0; the measured gap is the scalar `blas.Ref` distance kernel.
 - **Browser demo** (`web/index.html`): one HTML page with the wasm32-wasip1 binary embedded
   base64, a minimal WASI shim (`web/glue.js`), verified under Node and headless Chrome.
-- **CI** (`.github/workflows/ci.yml`): installs Blood 0.0.23, `blood pkg fetch`, then check,
+- **CI** (`.github/workflows/ci.yml`): installs Blood 0.0.25, `blood pkg fetch`, then check,
   lint, test on macOS 15 and Ubuntu 24.04. Runs stayed queued upstream; no completed run has
   been observed yet.
 

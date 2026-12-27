@@ -1,7 +1,7 @@
 ---
 project: trabecule
 roadmap_version: 1.0.0
-toolchain: 0.0.23
+toolchain: 0.0.25
 status: in-progress
 updated: 2026-12-25
 agent_days_total: 28
@@ -88,6 +88,7 @@ not met yet), **todo** (not started). Nothing is marked done without evidence in
 | G7 | recall@10 >= 0.99 SIFT; differential vs hnswlib/USearch; QPS>=target | partial: siftsmall 1.000 at ef 32; SIFT1M prefix 0.9925 at ef 32; differential published (0.991 @ 2.6k vs 48k QPS); full SIFT1M + QPS parity open |
 | G8 | SIMD kernel default, sharded build, OPQ-pca, cross-host goldens, CI green | met |
 | G9 | search-loop round 2, batch query, alternating OPQ, 4-node proof, SLO gates | met |
+| G10 | hardening: fuzz decoders, numeric policy, HNSW invariants, alloc gates, Blood 0.0.25 | met (140/140 tests) |
 
 ## W0 — Skeleton and ratchet (2 agent-days) — done
 
@@ -140,7 +141,7 @@ wasm: `wasm32-wasip1` binary (30091 bytes) runs the HNSW search probe under Node
 
 Done: `obs.blood` (BuildRow/SearchRow JSON lines, percentile, recall_mean, SLO), `bench/run.blood`
 (seeded corpus, ef sweep, writes `bench/ledger.jsonl`), thin `.github/workflows/ci.yml`
-(macOS 15 + Ubuntu 24.04, installs Blood 0.0.23, runs check/lint/test).
+(macOS 15 + Ubuntu 24.04, installs Blood 0.0.25, runs check/lint/test).
 Open: parallel HNSW build, SIFT1M ledger (recall@10 >= 0.99), differential vs hnswlib/USearch,
 `--engine vm|native`, `--release --guard`, `--asan/--tsan`. The CI workflow has not had its
 first observed run yet.

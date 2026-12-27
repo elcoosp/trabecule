@@ -1,8 +1,8 @@
 ---
 project: trabecule
-version: 0.5.0
+version: 0.6.0
 updated: 2026-12-25
-toolchain: 0.0.23
+toolchain: 0.0.25
 overall: partial
 milestones:
   - id: W0
@@ -45,6 +45,11 @@ milestones:
     gate: "siftsmall recall@10 >= 0.99; differential published; alloc-free insert; full SIFT1M + QPS parity open"
     evidence: "siftsmall 10k x 128: 1.000 @ ef 32; SIFT1M 20k prefix: 0.9925 @ ef 32; differential published; insert allocs 60.7x fewer; CI green on main (macOS + Ubuntu)"
     agent_days: 3
+  - id: W10
+    status: done
+    gate: "hostile-input fuzz, numeric policy, HNSW invariants, secondary indexes, alloc gates; toolchain 0.0.25"
+    evidence: "tests/harden_format_tests.blood, harden_numeric_tests, hardening_hnsw_tests, harden_search_tests, harden_alloc_tests; 140/140 tests on 0.0.25; docs/HARDENING.md"
+    agent_days: 3
   - id: W9
     status: done
     gate: "search loop round 2; batch query; alternating OPQ; 4-node verify proof; slo.toml"
@@ -74,7 +79,7 @@ blood run main                                             # bench/run.blood, wr
 | --- | --- | --- |
 | type + ownership | `blood check` | ok |
 | lint | `blood lint .` | `ok: 0 lint findings` (`blood-lint.json` allows `unwired_export` for library API) |
-| unit/integration | `blood test` | `passed=86 failed=0 refused=0` |
+| unit/integration | `blood test` (0.0.25) | `passed=140 failed=0 refused=0` |
 | measured ledger | `blood test ledger_tests.blood -k ledger --show-output` | recall@10 1.0 at ef=16/32/64 on 800x16; 1.4k-3.1k QPS native |
 | warm zero-alloc | `blood test hnsw.blood -k budget` | pass (`@budget(max_heap_allocs: 0)`) |
 | model proof | `blood test verify_model_tests.blood` | 3 pass (Proved, Caught, Proved) |
@@ -99,10 +104,18 @@ blood run main                                             # bench/run.blood, wr
 
 ## Handoff log
 
-- **2026-12-25 — v0.1.0.** Package created from scratch on toolchain 0.0.23 with real `blas`,
+- **2026-12-25 — v0.1.0.** Package created from scratch on toolchain 0.0.25 with real `blas`,
   `kmeans` and `verify` dependency seams (`blood pkg lock` verified). HNSW ported to flat SoA +
   slot arena; neighbour heuristic, mutual links and pruning match hnswlib semantics. SQ8 and
   snapshot shipped.
+- **2026-12-27 — v0.6.0 (hardening swarm + Blood 0.0.25).** Five worktrees merged:
+  decoder fuzzing (`tests/harden_format_tests.blood`), numeric NaN total-order policy, HNSW
+  boundary + connectivity fix (`tests/hardening_hnsw_tests.blood`), secondary-index edge cases
+  (`tests/harden_search_tests.blood`), allocation/ footprint gates
+  (`tests/harden_alloc_tests.blood`, `bench/alloc_gate.md`). Toolchain pin moved to 0.0.25
+  (`blood pkg update`, no rewrite needed). 140/140 tests, lint 0, check ok. Bug list:
+  docs/HARDENING.md.
+
 - **2026-12-26 — v0.5.0.** Search-loop round 2 (direct slot scan, hoisted state, combined
   heap, `SearchScratch`) + `Hnsw.search_batch` parallel query; alternating OPQ with Procrustes
   refinement; 4-node `pkg/verify` proof (cap 2: 41 states, cap 3: 64 states) with three caught

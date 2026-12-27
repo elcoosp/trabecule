@@ -6,9 +6,9 @@
   </p>
   <p>
     <a href="https://github.com/elcoosp/trabecule/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/elcoosp/trabecule/ci.yml?style=flat-square&label=ci" alt="CI status"/></a>
-    <a href="https://github.com/elcoosp/trabecule/releases/tag/v0.3.0"><img src="https://img.shields.io/badge/version-0.3.0-blue?style=flat-square" alt="Version 0.3.0"/></a>
-    <a href="https://github.com/elcoosp/trabecule/blob/main/package.blood"><img src="https://img.shields.io/badge/blood-0.0.23-7c3aed?style=flat-square" alt="Blood 0.0.23"/></a>
-    <a href="https://github.com/elcoosp/trabecule/blob/main/docs/STATUS.md"><img src="https://img.shields.io/badge/tests-86%20passing-brightgreen?style=flat-square" alt="86 tests passing"/></a>
+    <a href="https://github.com/elcoosp/trabecule/releases/tag/v0.6.0"><img src="https://img.shields.io/badge/version-0.6.0-blue?style=flat-square" alt="Version 0.6.0"/></a>
+    <a href="https://github.com/elcoosp/trabecule/blob/main/package.blood"><img src="https://img.shields.io/badge/blood-0.0.25-7c3aed?style=flat-square" alt="Blood 0.0.25"/></a>
+    <a href="https://github.com/elcoosp/trabecule/blob/main/docs/STATUS.md"><img src="https://img.shields.io/badge/tests-140%20passing-brightgreen?style=flat-square" alt="140 tests passing"/></a>
     <a href="https://github.com/elcoosp/trabecule/blob/main/docs/CLAIMS.md"><img src="https://img.shields.io/badge/unsafe-0-brightgreen?style=flat-square" alt="Zero unsafe"/></a>
     <a href="https://github.com/elcoosp/trabecule/blob/main/LICENSE-APACHE"><img src="https://img.shields.io/github/license/elcoosp/trabecule?style=flat-square" alt="License"/></a>
   </p>
@@ -24,7 +24,7 @@
 
 ## Quickstart
 
-Requires Blood 0.0.23 and Clang 16+. Add the package to `package.blood`:
+Requires Blood 0.0.25 and Clang 16+. Add the package to `package.blood`:
 
 ```blood
 Package {
@@ -146,7 +146,7 @@ let back = trabecule.Hnsw.from_bytes(snap.view_of())?
 ### Datasets and benchmarks
 
 ```sh
-blood test                              # 86 tests
+blood test                              # 140 tests
 blood run main                          # bench/run.blood: writes bench/ledger.jsonl
 TRABECULE_SIFT_DIR=/tmp/siftsmall blood test bench/sift_tests.blood -k sift --show-output
 ```
@@ -155,7 +155,7 @@ TRABECULE_SIFT_DIR=/tmp/siftsmall blood test bench/sift_tests.blood -k sift --sh
 
 ## Benchmarks
 
-Measured on a Mac mini (macOS arm64), Blood 0.0.23, native engine, `blas.Ref` distances. Every number below comes from a file in [`bench/`](bench/) with its commands and parameters.
+Measured on a Mac mini (macOS arm64), Blood 0.0.25, native engine, `blas.Ref` distances. Every number below comes from a file in [`bench/`](bench/) with its commands and parameters.
 
 Real **siftsmall** (10,000 x 128, L2, `M=16`, `efConstruction=200`, 100 queries, `k=10`) — [bench/sift.md](bench/sift.md):
 
@@ -197,10 +197,10 @@ Choose hnswlib or usearch if throughput is the only axis today. Choose trabecule
 ## Status
 
 > [!IMPORTANT]
-> Pre-alpha (`0.3.0`). The API has not stabilised before 1.0; no back-compat layers are kept. Not production-ready.
+> Pre-alpha (`0.6.0`). The API has not stabilised before 1.0; no back-compat layers are kept. Not production-ready.
 
-- Tests: 86 passing (`blood test`), `blood check` clean, `blood lint .` 0 findings.
-- Measured on macOS arm64 (Mac mini) with Blood 0.0.23. CI runs on macOS 15 and Ubuntu 24.04 (`.github/workflows/ci.yml`); the latest `main` run is green on both legs, and `tests/goldens_tests.blood` produces identical digests on Linux x86_64 under Docker ([bench/ci.md](bench/ci.md), [goldens/README.md](goldens/README.md)).
+- Tests: 140 passing (`blood test`), `blood check` clean, `blood lint .` 0 findings.
+- Measured on macOS arm64 (Mac mini) with Blood 0.0.23 and re-verified on 0.0.25. CI runs on macOS 15 and Ubuntu 24.04 (`.github/workflows/ci.yml`); the latest `main` run is green on both legs, and `tests/goldens_tests.blood` produces identical digests on Linux x86_64 under Docker ([bench/ci.md](bench/ci.md), [goldens/README.md](goldens/README.md)).
 - Not measured yet: full SIFT1M (prefixes are), QPS parity with C++ single-thread libraries (about 7x away), and parallel build inside a single index (sharding is measured instead). Each is listed as open in [CLAIMS.md](docs/CLAIMS.md), never claimed.
 - `pkg/verify` proofs cover the 3-node link-rule model; full-size graphs are gated by `Hnsw.validate()` plus recall measurements.
 
@@ -214,5 +214,6 @@ Questions and bug reports: open an issue on [GitHub](https://github.com/elcoosp/
 - [ROADMAP.md](docs/ROADMAP.md) — W0..W7 with gates.
 - [bench/](bench/) — ledgers for siftsmall, the SIFT1M prefix, the hnswlib/USearch differential, the SIMD kernel and QPS round 2, insert performance, sharding, OPQ and the JSONL recall ledger.
 - [SLO.md](docs/SLO.md) — each `slo.toml` gate mapped to its evidence file.
+- [HARDENING.md](docs/HARDENING.md) — bug hunt and security fixes, with their regression tests.
 - [goldens/README.md](goldens/README.md) — cross-host golden digests (distances, snapshot fixture, SQ8/PQ codes, BLAKE3).
 - [web/README.md](web/README.md) · [wasm/README.md](wasm/README.md) — the browser demo and wasm build recipe.

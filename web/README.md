@@ -12,7 +12,7 @@ index runs in the page.
 - `glue.js` — the shared JS glue: a minimal WASI preview1 shim (`fd_write`, `proc_exit`) that
   instantiates `search.wasm`, collects stdout JSON lines and parses them. Works unchanged in
   the browser (`window.TrabeculeDemo`) and under Node (`require("./glue.js")`).
-- `search.wasm` — the committed wasm32-wasip1 binary (59,553 bytes, BLOOD 0.0.23) built from
+- `search.wasm` — the committed wasm32-wasip1 binary (59,553 bytes, BLOOD 0.0.25) built from
   `wasm/search_demo.blood.example`.
 - `verify.mjs` — Node verification using the same `glue.js` against `search.wasm`, plus a
   byte check that the base64 embedded in `index.html` is identical to `search.wasm`.

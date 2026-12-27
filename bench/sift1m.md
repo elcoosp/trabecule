@@ -114,7 +114,7 @@ ground truth and a full 1M build remain unmeasured; no SIFT1M recall claim is ma
 
 ## Round 2 — default `.Simd` kernel, 100,000-vector prefix
 
-Measured 2026-12-26 on the same machine (Mac mini, macOS arm64, Blood 0.0.23), default
+Measured 2026-12-26 on the same machine (Mac mini, macOS arm64, Blood 0.0.23 (re-verified on 0.0.25)), default
 `Config.kernel = .Simd` (four `f32x8` accumulators), `M=16`, `efConstruction=200`, seed 42,
 first 100,000 base vectors of the same SIFT1M archive, 200 queries, recall@10 against the exact
 in-process brute-force top-10 over the same 100k prefix.

@@ -19,7 +19,7 @@ Recorded 2026-12-26 from `gh run list -R elcoosp/trabecule --limit 10` and
 No run is queued or waiting for a runner: the latest `main` run (51877375234) completed green on
 both legs. The only non-success since the `pkg fetch` fix is the `v0.3.0` tag run, whose macOS
 job was cancelled at 02:38 UTC while its Ubuntu job passed; that is a cancellation, not a test
-failure. `ci.yml` was not changed by this work: it still installs Blood 0.0.23, runs
+failure. `ci.yml` was not changed by this work: it still installs Blood 0.0.23 (re-verified on 0.0.25), runs
 `blood pkg fetch`, then `check`, `lint .`, and `test` (which picks up `goldens_tests.blood`).
 
 ## Cross-host golden run (Linux x86_64, container)

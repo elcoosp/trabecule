@@ -40,7 +40,7 @@ Every claim names its evidence. Anything without a measured evidence line is lis
 | SIFT1M prefix (first 20,000 base vectors, 200 queries vs exact prefix brute force): recall@10 0.965 / 0.9925 / 0.9985 / 1.000 at ef 16/32/64/128; build 869.9 s | `bench/sift1m.md` (SIFT1M from ftp.irisa.fr, sha256 recorded) | native, macOS arm64 |
 | SIFT1M 100k prefix with the `.Simd` kernel: recall@10 0.917 / 0.973 / 0.996 / 0.998 at ef 16/32/64/128; build 656.5 s (6.57 ms/insert, ~1.8 h per 1M extrapolated) | `bench/sift1m.md` Round 2 | native, macOS arm64 |
 | OPQ-pca: Jacobi eigendecomposition, rotation orthogonality <= 1.2e-7; ADC recall@10 0.840 vs Pq 0.860 on i.i.d. uniform 400 x 32 (no gain claimed on isotropic data) | `bench/opq.md`, `pq_tests.blood` (13 tests) | native |
-| Cross-host goldens (distances bits, TRAB snapshot fixture, SQ8/PQ codes, BLAKE3) identical on macOS arm64 and Linux x86_64 (Ubuntu 24.04, Docker, Blood 0.0.23) | `goldens_tests.blood`, `bench/ci.md` | macOS arm64 + Linux x86_64 |
+| Cross-host goldens (distances bits, TRAB snapshot fixture, SQ8/PQ codes, BLAKE3) identical on macOS arm64 and Linux x86_64 (Ubuntu 24.04, Docker, Blood 0.0.25) | `goldens_tests.blood`, `bench/ci.md` | macOS arm64 + Linux x86_64 |
 | CI green on `main` for ubuntu-24.04 and macos-15 | `bench/ci.md` (run 51877375234 success) | GitHub Actions |
 | Search-loop round 2: +1.20x to +1.28x sequential QPS at equal recall (0.991 @ 6,581 QPS at ef 40 on 2k x 32); batch query 29,249 QPS at ef 40 with 10 workers, byte-identical results | `bench/qps.md` Round 2, `batch_tests.blood` | native, macOS arm64 |
 | Alternating OPQ (orthogonal Procrustes refinement, 8 iterations): ADC recall@10 0.520 vs Pq 0.4225 and Opq-pca 0.4275 on a non-isotropic 400 x 32 corpus; 0.875 vs 0.860 on i.i.d. uniform | `bench/opq.md`, `pq_tests.blood` | native, `PoolTasks` |
@@ -65,6 +65,6 @@ Every claim names its evidence. Anything without a measured evidence line is lis
 
 ## Measured environment
 
-- Machine: Mac mini, macOS arm64, Blood 0.0.23 (`#d1b78d0b, store vintage #ce5d0f30`).
+- Machine: Mac mini, macOS arm64, Blood 0.0.25 (`#d1b78d0b, store vintage #ce5d0f30`).
 - Corpus: seeded SplitMix64 uniform vectors, 800 x 16, 20 queries, k=10.
 - Distance provider: `blas.Ref` (pure Blood, scalar).

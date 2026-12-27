@@ -5,7 +5,7 @@ run must agree bit-for-bit. It uses no clock, no filesystem and no threads for i
 (the PQ fit uses `PoolTasks` only as the k-means provider). The HNSW graph is never compared: the
 snapshot fixture stores only ids, tombstones and vectors, so an HNSW kernel change cannot move it.
 
-Run it anywhere Blood 0.0.23 is installed:
+Run it anywhere Blood 0.0.25 is installed:
 
 ```sh
 blood pkg fetch
