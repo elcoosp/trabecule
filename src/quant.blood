@@ -7,6 +7,8 @@ namespace trabecule
 pub enum QuantError {
     Shape { len: u64, dim: u64 }
     Empty
+    NonFinite { index: u64 }
+    Range { dim: u64 }
 }
 
 /// Per-dimension affine SQ8 codec over `rows` vectors of `dim` components.
@@ -19,10 +21,16 @@ pub struct Scalar8 {
 }
 
 /// Fits per-dimension `[min, max]` ranges on `data` (`rows * dim`, row-major) and encodes every
-/// row to one `i8` per component.
+/// row to one `i8` per component. Refuses non-finite components (`NonFinite`), a per-dimension
+/// span that overflows `f32` (`Range`), and shape mismatches without multiplying `rows * dim`
+/// (so a huge `rows` cannot overflow the check). Identical rows in a dimension get scale `1.0`
+/// and encode to the minimum code.
 pub fn Scalar8.fit(data: [f32], rows: u64, dim: u64) -> Scalar8 fails { QuantError } {
-    if dim == 0u64 || rows == 0u64 || data.len() != rows * dim {
+    if dim == 0u64 || rows == 0u64 || data.len() % dim != 0u64 || data.len() / dim != rows {
         fail QuantError.Shape { len: data.len(), dim: dim }
+    }
+    for i in 0..data.len() {
+        if !std.f32.is_finite(data[i]) { fail QuantError.NonFinite { index: i } }
     }
     let mins = Vec.with_capacity(dim)
     let scales = Vec.with_capacity(dim)
@@ -35,10 +43,12 @@ pub fn Scalar8.fit(data: [f32], rows: u64, dim: u64) -> Scalar8 fails { QuantErr
             if x > hi { hi = x }
         }
         let span = hi - lo
+        if !std.f32.is_finite(span) { fail QuantError.Range { dim: d } }
+        let scale = span / 254.0f32
         mins.push(lo)
-        scales.push(if span <= 0.0f32 { 1.0f32 } else { span / 254.0f32 })
+        scales.push(if scale <= 0.0f32 { 1.0f32 } else { scale })
     }
-    let codes = Vec.with_capacity(rows * dim)
+    let codes = Vec.with_capacity(data.len())
     for r in 0..rows {
         for d in 0..dim {
             codes.push(encode_one(data[r * dim + d], mins[d], scales[d]))
@@ -49,7 +59,7 @@ pub fn Scalar8.fit(data: [f32], rows: u64, dim: u64) -> Scalar8 fails { QuantErr
 
 priv fn encode_one(x: f32, lo: f32, scale: f32) -> i8 {
     let t = (x - lo) / scale
-    let u = if t < 0.0f32 { 0u64 } else if t > 254.0f32 { 254u64 } else { (t + 0.5f32).to_u64() }
+    let u = if !(t >= 0.0f32) { 0u64 } else if t >= 254.0f32 { 254u64 } else { (t + 0.5f32).to_u64() }
     let signed = u.to_i64() - 127i64
     signed.to_i8()
 }
@@ -80,15 +90,23 @@ pub fn Scalar8.code(q: Scalar8, i: u64, d: u64) -> i8 {
     q.codes[i * q.dim + d]
 }
 
-/// Quantizes `v` into `out` (cleared first) with this codec's shared range table.
-pub fn Scalar8.encode_into(q: Scalar8, v: [f32], mut out: Vec<i8>) {
+/// Quantizes `v` into `out` (cleared first) with this codec's shared range table. Refuses a
+/// vector whose length differs from `dim` or that holds a non-finite component; `out` is left
+/// untouched on refusal.
+pub fn Scalar8.encode_into(q: Scalar8, v: [f32], mut out: Vec<i8>) fails { QuantError } {
+    if v.len() != q.dim { fail QuantError.Shape { len: v.len(), dim: q.dim } }
+    for d in 0..v.len() {
+        if !std.f32.is_finite(v[d]) { fail QuantError.NonFinite { index: d } }
+    }
     out.clear()
     for d in 0..q.dim { out.push(encode_one(v[d], q.mins[d], q.scales[d])) }
 }
 
 /// Approximate Euclidean distance between row `i` and an already encoded query `qc`: each
-/// component difference is dequantized with the shared per-dimension scale.
-pub fn Scalar8.approx_l2(q: Scalar8, i: u64, qc: [i8]) -> f32 {
+/// component difference is dequantized with the shared per-dimension scale. Refuses a row index
+/// `>= rows` or a query code vector whose length differs from `dim` (`Shape`).
+pub fn Scalar8.approx_l2(q: Scalar8, i: u64, qc: [i8]) -> f32 fails { QuantError } {
+    if i >= q.rows || qc.len() != q.dim { fail QuantError.Shape { len: qc.len(), dim: q.dim } }
     let base = i * q.dim
     let acc = std.simd.f32x8.splat(0.0)
     let d: u64 = 0u64
@@ -116,17 +134,29 @@ pub fn Scalar8.approx_l2(q: Scalar8, i: u64, qc: [i8]) -> f32 {
 }
 
 /// Top-`k` exact neighbours of `query` among the candidate rows (`cand` holds row indices):
-/// the rerank step that restores full-precision ordering after an approximate pass.
+/// the rerank step that restores full-precision ordering after an approximate pass. Returns an
+/// empty list when the shapes are inconsistent (`dim == 0`, `query.len() != dim`, or `data.len()`
+/// not a multiple of `dim`); candidate rows `>= rows` are skipped rather than read out of
+/// bounds, `k > cand.len()` is clamped to the scored rows, and a NaN score sorts as `+inf`.
 @derive(Eq, Show, Copy)
 pub struct Candidate {
     pub row: u64
     pub score: f32
 }
 
+priv fn ordered_f32(x: f32) -> f32 {
+    if std.f32.is_nan(x) { std.f32.INFINITY } else { x }
+}
+
 pub fn rerank_l2(data: [f32], dim: u64, query: [f32], cand: [u64], k: u64) -> Vec<Candidate> {
+    if dim == 0u64 || query.len() != dim || data.len() % dim != 0u64 {
+        return Vec.with_capacity(0u64)
+    }
+    let rows = data.len() / dim
     let scored = Vec.with_capacity(cand.len())
     for i in 0..cand.len() {
         let row = cand[i]
+        if row >= rows { continue }
         let base = row * dim
         let acc = std.simd.f32x8.splat(0.0)
         let d: u64 = 0u64
@@ -143,7 +173,7 @@ pub fn rerank_l2(data: [f32], dim: u64, query: [f32], cand: [u64], k: u64) -> Ve
             s += t * t
             d += 1u64
         }
-        scored.push(Candidate { row: row, score: s })
+        scored.push(Candidate { row: row, score: ordered_f32(s) })
     }
     // insertion sort ascending by score
     let n = scored.len()

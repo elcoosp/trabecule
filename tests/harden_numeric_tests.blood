@@ -1,0 +1,320 @@
+/// Adversarial-input regression tests for the numeric kernels in `metric.blood` and `quant.blood`:
+/// NaN / +-Inf / subnormal / empty / one-element / mismatched shapes, parity between the BLAS
+/// and SIMD distance paths, SQ8 shape guards, and a seeded bit-pattern fuzz loop.
+namespace trabecule
+
+priv fn bitsf(bits: u32) -> f32 {
+    std.f32.from_bits(bits)
+}
+
+priv fn same_bits(a: f32, b: f32) -> bool {
+    std.f32.to_bits(a) == std.f32.to_bits(b)
+}
+
+priv fn expect_inf(d: f32) -> bool {
+    same_bits(d, std.f32.INFINITY)
+}
+
+@overflow(wrap)
+priv fn rand_f32_vec(seed: u64, dim: u64) -> Vec<f32> {
+    let v = Vec.with_capacity(dim)
+    let s = seed
+    for _ in 0..dim {
+        s = s * 6364136223846793005u64 + 1442695040888963407u64
+        v.push(bitsf((s >> 32u64).to_u32()))
+    }
+    v
+}
+
+@overflow(wrap)
+priv fn ramp_vec(seed: u64, dim: u64) -> Vec<f32> {
+    let v = Vec.with_capacity(dim)
+    let s = seed
+    for _ in 0..dim {
+        s = s * 6364136223846793005u64 + 1442695040888963407u64
+        v.push((s >> 40u64).to_f32() / 16777216.0f32 * 4.0f32 - 2.0f32)
+    }
+    v
+}
+
+test "NaN components map to +inf in every blas kernel and distance" {
+    provide { blas.Ref } {
+        let x: [f32; 8] = [std.f32.NAN, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]
+        let y: [f32; 8] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
+        assert expect_inf(l2_sq(x, y) ?? 0.0)
+        assert expect_inf(dot(x, y) ?? 0.0)
+        assert expect_inf(cosine_dist(x, y) ?? 0.0)
+        assert expect_inf(distance(.L2, x, y) ?? 0.0)
+        assert expect_inf(distance(.Ip, x, y) ?? 0.0)
+        assert expect_inf(distance(.Cosine, x, y) ?? 0.0)
+    }
+}
+
+test "inf - inf and inf * 0 overflow results map to +inf, not NaN" {
+    provide { blas.Ref } {
+        let a: [f32; 8] = [std.f32.INFINITY, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]
+        let b: [f32; 8] = [std.f32.INFINITY, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]
+        assert expect_inf(l2_sq(a, b) ?? 0.0)
+        assert expect_inf(distance(.L2, a, b) ?? 0.0)
+        assert expect_inf(distance(.Cosine, a, b) ?? 0.0)
+        let c: [f32; 8] = [std.f32.INFINITY, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        let z: [f32; 8] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        assert expect_inf(dot(c, z) ?? 0.0)
+        assert expect_inf(distance(.Ip, c, z) ?? 0.0)
+        assert expect_inf(distance(.Cosine, c, z) ?? 0.0)
+        let neg: [f32; 8] = [std.f32.NEG_INFINITY, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        assert expect_inf(l2_sq(neg, a) ?? 0.0)
+    }
+}
+
+test "simd kernels apply the same NaN -> +inf policy as the blas path" {
+    provide { blas.Ref } {
+        let x: [f32; 9] = [std.f32.NAN, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
+        let y: [f32; 9] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]
+        assert expect_inf(l2_sq_simd(x, y))
+        assert expect_inf(dot_simd(x, y))
+        assert expect_inf(cosine_simd(x, y))
+        assert same_bits(distance_simd(.L2, x, y), distance(.L2, x, y) ?? 0.0)
+        assert same_bits(distance_simd(.Ip, x, y), distance(.Ip, x, y) ?? 0.0)
+        assert same_bits(distance_simd(.Cosine, x, y), distance(.Cosine, x, y) ?? 0.0)
+        let infv: [f32; 8] = [std.f32.INFINITY, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        let zero: [f32; 8] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        assert same_bits(distance_simd(.Ip, infv, zero), distance(.Ip, infv, zero) ?? 0.0)
+        assert same_bits(distance_simd(.Cosine, infv, zero), distance(.Cosine, infv, zero) ?? 0.0)
+    }
+}
+
+test "empty, one-element and zero vectors behave identically on both paths" {
+    provide { blas.Ref } {
+        let e: [f32; 0] = []
+        assert same_bits(l2_sq(e, e) ?? 1.0, 0.0)
+        assert same_bits(dot(e, e) ?? 1.0, 0.0)
+        assert same_bits(cosine_dist(e, e) ?? 9.0, 1.0)
+        assert same_bits(l2_sq_simd(e, e), 0.0)
+        assert same_bits(dot_simd(e, e), 0.0)
+        assert same_bits(cosine_simd(e, e), 1.0)
+        for m in [Metric.L2, Metric.Ip, Metric.Cosine] {
+            assert same_bits(distance_simd(m, e, e), distance(m, e, e) ?? 2.0)
+            assert !std.f32.is_nan(distance_simd(m, e, e))
+        }
+        let one_x: [f32; 1] = [3.0]
+        let one_y: [f32; 1] = [4.0]
+        assert ((l2_sq(one_x, one_y) ?? -1.0) - 1.0).abs() < 0.0001
+        assert (l2_sq_simd(one_x, one_y) - 1.0).abs() < 0.0001
+        assert ((dot(one_x, one_y) ?? -1.0) - 12.0).abs() < 0.0001
+        assert (dot_simd(one_x, one_y) - 12.0).abs() < 0.0001
+        assert (cosine_dist(one_x, one_y) ?? -1.0).abs() < 0.0001
+        assert cosine_simd(one_x, one_y).abs() < 0.0001
+        let zx: [f32; 5] = [0.0, 0.0, 0.0, 0.0, 0.0]
+        let zy: [f32; 5] = [1.0, 2.0, 3.0, 4.0, 5.0]
+        assert same_bits(cosine_dist(zx, zy) ?? -1.0, 1.0)
+        assert same_bits(cosine_simd(zx, zy), 1.0)
+        assert same_bits(cosine_dist(zx, zx) ?? -1.0, 1.0)
+        assert same_bits(cosine_simd(zx, zx), 1.0)
+    }
+}
+
+test "simd matches blas for every dimension from 0 to 40 (tail and short-block cases)" {
+    provide { blas.Ref } {
+        for dim in 0..41u64 {
+            let x = ramp_vec(dim + 1u64, dim)
+            let y = ramp_vec(dim + 1001u64, dim)
+            let xv = x.view_of()
+            let yv = y.view_of()
+            let l2_ref = l2_sq(xv, yv) ?? -1.0
+            let l2_simd = l2_sq_simd(xv, yv)
+            assert (l2_ref - l2_simd).abs() < 0.001f32
+            let dot_ref = dot(xv, yv) ?? -1.0
+            let dot_simd_v = dot_simd(xv, yv)
+            assert (dot_ref - dot_simd_v).abs() < 0.001f32
+            let cos_ref = cosine_dist(xv, yv) ?? -1.0
+            let cos_simd = cosine_simd(xv, yv)
+            assert (cos_ref - cos_simd).abs() < 0.001f32
+            for m in [Metric.L2, Metric.Ip, Metric.Cosine] {
+                let a = distance(m, xv, yv) ?? -1.0
+                let b = distance_simd(m, xv, yv)
+                assert !std.f32.is_nan(b)
+                assert (a - b).abs() < 0.001f32
+            }
+        }
+    }
+}
+
+test "l2_sq chunking across 256-element boundaries is exact and does not overflow indices" {
+    provide { blas.Ref } {
+        for dim in [255u64, 256u64, 257u64, 511u64, 512u64, 513u64] {
+            let x = Vec.with_capacity(dim)
+            let y = Vec.with_capacity(dim)
+            for _ in 0..dim {
+                x.push(1.0)
+                y.push(0.0)
+            }
+            let expected = dim.to_f32()
+            assert ((l2_sq(x.view_of(), y.view_of()) ?? -1.0) - expected).abs() < 0.01f32
+            assert (l2_sq_simd(x.view_of(), y.view_of()) - expected).abs() < 0.01f32
+        }
+    }
+}
+
+test "very large magnitudes and subnormals stay ordered and never return NaN" {
+    provide { blas.Ref } {
+        let big_a: [f32; 2] = [3.0e38, 3.0e38]
+        let big_b: [f32; 2] = [-3.0e38, -3.0e38]
+        let big_l2 = l2_sq(big_a, big_b) ?? 0.0
+        assert expect_inf(big_l2)
+        assert expect_inf(l2_sq_simd(big_a, big_b))
+        let big_dot_a: [f32; 2] = [3.0e38, 1.0]
+        let big_dot_b: [f32; 2] = [3.0e38, 1.0]
+        let big_dot = dot(big_dot_a, big_dot_b) ?? 0.0
+        assert expect_inf(big_dot)
+        assert expect_inf(dot_simd(big_dot_a, big_dot_b))
+        let sub = bitsf(1u32)
+        let s: [f32; 8] = [sub, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        let z: [f32; 8] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        let sl2 = l2_sq(s, z) ?? -1.0
+        assert !std.f32.is_nan(sl2)
+        assert sl2 >= 0.0f32
+        assert !std.f32.is_nan(l2_sq_simd(s, z))
+        assert same_bits(distance_simd(.L2, s, z), distance(.L2, s, z) ?? -1.0) || (distance_simd(.L2, s, z) - sl2).abs() < 1.0e-30f32
+        for m in [Metric.L2, Metric.Ip, Metric.Cosine] {
+            assert !std.f32.is_nan(distance(m, s, z) ?? 0.0)
+            assert !std.f32.is_nan(distance_simd(m, s, z))
+        }
+    }
+}
+
+test "dimension mismatches are refused on the blas path for every kernel" {
+    provide { blas.Ref } {
+        let x: [f32; 3] = [1.0, 2.0, 3.0]
+        let y: [f32; 4] = [1.0, 2.0, 3.0, 4.0]
+        assert (try l2_sq(x, y)).is_err()
+        assert (try dot(x, y)).is_err()
+        assert (try cosine_dist(x, y)).is_err()
+        assert (try distance(.L2, x, y)).is_err()
+        assert (try distance(.Ip, x, y)).is_err()
+        assert (try distance(.Cosine, x, y)).is_err()
+    }
+}
+
+test "seeded fuzz over random f32 bit patterns: no trap, deterministic, no NaN distance" {
+    provide { blas.Ref } {
+        let seed: u64 = 0x9e3779b97f4a7c15u64
+        for iter in 0..64u64 {
+            let dim = (iter * 7u64) % 39u64
+            let x = rand_f32_vec(seed + iter * 2u64, dim)
+            let y = rand_f32_vec(seed + iter * 2u64 + 1u64, dim)
+            let xv = x.view_of()
+            let yv = y.view_of()
+            for m in [Metric.L2, Metric.Ip, Metric.Cosine] {
+                let b1 = distance(m, xv, yv) ?? std.f32.NAN
+                let b2 = distance(m, xv, yv) ?? std.f32.NAN
+                let s1 = distance_simd(m, xv, yv)
+                let s2 = distance_simd(m, xv, yv)
+                assert same_bits(b1, b2)
+                assert same_bits(s1, s2)
+                assert !std.f32.is_nan(b1)
+                assert !std.f32.is_nan(s1)
+                if m is .L2 {
+                    assert b1 >= 0.0f32
+                    assert s1 >= 0.0f32
+                }
+            }
+        }
+    }
+}
+
+test "Scalar8 refuses bad shapes, non-finite data and overflowing spans without trapping" {
+    let data: [f32; 8] = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]
+    assert (try Scalar8.fit(data, 0u64, 4u64)).is_err()
+    assert (try Scalar8.fit(data, 2u64, 0u64)).is_err()
+    assert (try Scalar8.fit(data, 3u64, 4u64)).is_err()
+    assert (try Scalar8.fit(data, 2u64, 3u64)).is_err()
+    assert (try Scalar8.fit(data, 1u64 << 62u64, 4u64)).is_err()
+    let nan_data: [f32; 8] = [0.0, 1.0, std.f32.NAN, 3.0, 4.0, 5.0, 6.0, 7.0]
+    assert (try Scalar8.fit(nan_data, 2u64, 4u64)).is_err()
+    let inf_data: [f32; 8] = [0.0, std.f32.INFINITY, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]
+    assert (try Scalar8.fit(inf_data, 2u64, 4u64)).is_err()
+    let huge: [f32; 4] = [std.f32.MAX, 0.0, std.f32.NEG_INFINITY, 0.0]
+    assert (try Scalar8.fit(huge, 2u64, 2u64)).is_err()
+    let wide: [f32; 4] = [std.f32.MAX, 1.0, -std.f32.MAX, 2.0]
+    assert (try Scalar8.fit(wide, 2u64, 2u64)).is_err()
+}
+
+test "Scalar8 keeps finite huge ranges inside i8 codes and handles identical rows" {
+    let wide: [f32; 4] = [1.0e38, 5.0, -1.0e38, 5.0]
+    let q = Scalar8.fit(wide, 2u64, 2u64)?
+    assert q.scales()[0] > 0.0f32
+    assert std.f32.is_finite(q.scales()[0])
+    for r in 0..2u64 {
+        for d in 0..2u64 {
+            let c = q.code(r, d)
+            assert c >= -127i8
+            assert c <= 127i8
+        }
+    }
+    let flat: [f32; 8] = [5.0, 7.0, 5.0, 7.0, 5.0, 7.0, 5.0, 7.0]
+    let f = Scalar8.fit(flat, 2u64, 4u64)?
+    assert same_bits(f.scales()[0], 1.0)
+    assert same_bits(f.scales()[1], 1.0)
+    assert same_bits(f.scales()[2], 1.0)
+    assert same_bits(f.scales()[3], 1.0)
+    let out = Vec.with_capacity(4)
+    f.encode_into(flat[0..4], mut out)?
+    assert out.len() == 4u64
+    assert out[0] == out[1]
+    assert out[1] == out[2]
+}
+
+test "Scalar8 encode_into and approx_l2 refuse invalid inputs instead of reading out of bounds" {
+    let data: [f32; 8] = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]
+    let q = Scalar8.fit(data, 2u64, 4u64)?
+    let out = Vec.with_capacity(4)
+    out.push(42i8)
+    let short: [f32; 3] = [1.0, 2.0, 3.0]
+    assert (try q.encode_into(short, mut out)).is_err()
+    assert out.len() == 1u64
+    assert out[0] == 42i8
+    let bad: [f32; 4] = [1.0, 2.0, std.f32.NAN, 4.0]
+    assert (try q.encode_into(bad, mut out)).is_err()
+    assert out.len() == 1u64
+    q.encode_into(data[0..4], mut out)?
+    assert out.len() == 4u64
+    assert (try q.approx_l2(2u64, out.view_of())).is_err()
+    assert (try q.approx_l2(0u64, out.view_of()[0..3])).is_err()
+    let valid = q.approx_l2(0u64, out.view_of())?
+    assert !std.f32.is_nan(valid)
+    assert valid >= 0.0f32
+    // every i8 code value is a valid query byte, including the extremes
+    let extreme: [i8; 4] = [127i8, -128i8, 0i8, -1i8]
+    let e = q.approx_l2(1u64, extreme)?
+    assert !std.f32.is_nan(e)
+    assert e >= 0.0f32
+}
+
+test "rerank_l2 guards out-of-range candidates, k > cand.len, bad shapes and NaN scores" {
+    let data: [f32; 8] = [0.0, 0.0, 1.0, 0.0, 2.0, 0.0, 3.0, 0.0]
+    let query: [f32; 2] = [1.0, 0.0]
+    let cand: [u64; 4] = [0u64, 1u64, 99u64, 2u64]
+    let got = rerank_l2(data, 2u64, query, cand, 10u64)
+    assert got.len() == 3u64
+    assert got[0].row == 1u64
+    assert got[1].row == 0u64
+    assert got[2].row == 2u64
+    let clamped = rerank_l2(data, 2u64, query, cand, 1u64)
+    assert clamped.len() == 1u64
+    let zero_k = rerank_l2(data, 2u64, query, cand, 0u64)
+    assert zero_k.len() == 0u64
+    let bad_query: [f32; 3] = [1.0, 0.0, 0.0]
+    assert rerank_l2(data, 2u64, bad_query, cand, 3u64).len() == 0u64
+    assert rerank_l2(data, 0u64, query, cand, 3u64).len() == 0u64
+    let scratch_data: [f32; 5] = [0.0, 0.0, 1.0, 0.0, 2.0]
+    assert rerank_l2(scratch_data, 2u64, query, cand, 3u64).len() == 0u64
+    let nan_data: [f32; 4] = [std.f32.NAN, 0.0, 1.0, 0.0]
+    let two: [u64; 2] = [0u64, 1u64]
+    let ranked = rerank_l2(nan_data, 2u64, query, two, 2u64)
+    assert ranked.len() == 2u64
+    assert ranked[0].row == 1u64
+    assert !std.f32.is_nan(ranked[0].score)
+    assert !std.f32.is_nan(ranked[1].score)
+    assert expect_inf(ranked[1].score)
+}

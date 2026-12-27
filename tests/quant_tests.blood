@@ -32,10 +32,10 @@ test "rerank on SQ8 candidates recovers the exact top-10" {
     let codec = Scalar8.fit(data.view_of(), n, dim)?
     let q = qvec(12345u64, dim)
     let qc = Vec.with_capacity(dim)
-    codec.encode_into(q.view_of(), mut qc)
+    codec.encode_into(q.view_of(), mut qc)?
     // approximate top-32 by code distance
     let approx = Vec.with_capacity(n)
-    for i in 0..n { approx.push(codec.approx_l2(i, qc.view_of())) }
+    for i in 0..n { approx.push(codec.approx_l2(i, qc.view_of())?) }
     let order = Vec.with_capacity(n)
     for i in 0..n { order.push(i.to_u32()) }
     let a: u64 = 1u64
