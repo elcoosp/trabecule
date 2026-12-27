@@ -33,52 +33,74 @@ pub fn Metric.from_code(c: u8) -> Option<Metric> {
     Option.None
 }
 
+/// Canonicalises every kernel's result into a total order under `<`: any NaN (from a NaN
+/// component, `inf - inf`, `inf * 0`, or an overflowing cosine denominator) becomes `+inf`, the
+/// farthest value. Finite results and `+inf` from overflow pass through unchanged.
+priv fn total(d: f32) -> f32 {
+    if std.f32.is_nan(d) { std.f32.INFINITY } else { d }
+}
+
 /// Squared Euclidean distance `sum (x[i] - y[i])^2`, with the difference folded through a fixed
 /// stack chunk so the accumulation stays on `blas.Blas.sdot` and allocates nothing per call.
+/// NaN results are canonicalised to `+inf` by [[total]]; empty vectors are distance `0`.
 pub fn l2_sq(x: [f32], y: [f32]) -> f32 needs { blas.Blas } fails { blas.Error } {
     let d = x.len()
     if d != y.len() { fail blas.Error.DimensionOverflow }
+    if d == 0u64 { return 0.0 }
     let chunk: [f32; 256] = [0.0; 256]
     let acc: f32 = 0.0
-    loop (at: u64 = 0) {
-        if at >= d { break acc }
+    let at: u64 = 0
+    while at < d {
         let n = if d - at < 256u64 { d - at } else { 256u64 }
         for i in 0..n { chunk[i] = x[at + i] - y[at + i] }
         acc += blas.Blas.sdot(n, chunk, 1, chunk, 1)?
-        continue(at + n)
+        at += n
     }
+    total(acc)
 }
 
-/// Inner product `sum x[i] * y[i]` on `blas.Blas.sdot`.
-pub fn dot(x: [f32], y: [f32]) -> f32 needs { blas.Blas } fails { blas.Error } {
+priv fn dot_raw(x: [f32], y: [f32]) -> f32 needs { blas.Blas } fails { blas.Error } {
     if x.len() != y.len() { fail blas.Error.DimensionOverflow }
+    if x.len() == 0u64 { return 0.0 }
     blas.Blas.sdot(x.len(), x, 1, y, 1)?
 }
 
-/// `1 - cos(x, y)` in `[0, 2]`. Zero-length or zero-norm inputs sit at distance `1`.
+/// Inner product `sum x[i] * y[i]` on `blas.Blas.sdot`. NaN results are canonicalised to `+inf`
+/// by [[total]]; empty vectors have dot `0`.
+pub fn dot(x: [f32], y: [f32]) -> f32 needs { blas.Blas } fails { blas.Error } {
+    total(dot_raw(x, y)?)
+}
+
+/// `1 - cos(x, y)` in `[0, 2]`. Zero-length or zero-norm inputs sit at distance `1`. NaN results
+/// are canonicalised to `+inf` by [[total]].
 pub fn cosine_dist(x: [f32], y: [f32]) -> f32 needs { blas.Blas } fails { blas.Error } {
     let n = x.len()
     if n != y.len() { fail blas.Error.DimensionOverflow }
+    if n == 0u64 { return 1.0 }
     let d = blas.Blas.sdot(n, x, 1, y, 1)?
     let nx = blas.Blas.snrm2(n, x, 1)?
     let ny = blas.Blas.snrm2(n, y, 1)?
     let den = nx * ny
     if den <= 0.0 { return 1.0 }
-    1.0 - d / den
+    total(1.0 - d / den)
 }
 
-/// Lower-is-better distance under `m`, on `blas.Blas`.
+/// Lower-is-better distance under `m`, on `blas.Blas`. NaN inputs or overflow that produces NaN
+/// yield `+inf`, so `<` comparisons stay a total order. `Ip` folds the raw inner product before
+/// canonicalising, so a NaN dot lands at `+inf` rather than `1 - (+inf) = -inf`.
 pub fn distance(m: Metric, x: [f32], y: [f32]) -> f32 needs { blas.Blas } fails { blas.Error } {
     match m {
         .L2 => l2_sq(x, y)?,
-        .Ip => 1.0 - dot(x, y)?,
+        .Ip => total(1.0 - dot_raw(x, y)?),
         .Cosine => cosine_dist(x, y)?,
     }
 }
 
 /// Squared Euclidean distance on `std.simd.f32x8`, four independent accumulators (32 floats per
 /// step, then 8-lane blocks and a scalar tail). Same formula as [[l2_sq]] without the BLAS
-/// round-trip: use it for hot inner loops, keep [[l2_sq]] as the reference.
+/// round-trip: use it for hot inner loops, keep [[l2_sq]] as the reference. Compares the common
+/// prefix only: callers must pass equal-length slices. NaN results are canonicalised to `+inf`
+/// by [[total]], matching [[l2_sq]].
 pub fn l2_sq_simd(x: [f32], y: [f32]) -> f32 {
     let d = if x.len() < y.len() { x.len() } else { y.len() }
     let a0 = std.simd.f32x8.splat(0.0)
@@ -110,11 +132,10 @@ pub fn l2_sq_simd(x: [f32], y: [f32]) -> f32 {
         s += t * t
         at += 1
     }
-    s
+    total(s)
 }
 
-/// Inner product on `std.simd.f32x8`, four independent accumulators.
-pub fn dot_simd(x: [f32], y: [f32]) -> f32 {
+priv fn dot_simd_raw(x: [f32], y: [f32]) -> f32 {
     let d = if x.len() < y.len() { x.len() } else { y.len() }
     let a0 = std.simd.f32x8.splat(0.0)
     let a1 = std.simd.f32x8.splat(0.0)
@@ -142,8 +163,17 @@ pub fn dot_simd(x: [f32], y: [f32]) -> f32 {
     s
 }
 
+/// Inner product on `std.simd.f32x8`, four independent accumulators. Compares the common prefix
+/// only: callers must pass equal-length slices. NaN results are canonicalised to `+inf` by
+/// [[total]], matching [[dot]].
+pub fn dot_simd(x: [f32], y: [f32]) -> f32 {
+    total(dot_simd_raw(x, y))
+}
+
 /// `1 - cos(x, y)` computed in one pass: `dot`, `x·x` and `y·y` accumulate together on
-/// `std.simd.f32x8`. Zero-norm inputs sit at distance `1`.
+/// `std.simd.f32x8`. Zero-norm inputs sit at distance `1`. Compares the common prefix only:
+/// callers must pass equal-length slices. NaN results are canonicalised to `+inf` by [[total]],
+/// matching [[cosine_dist]].
 pub fn cosine_simd(x: [f32], y: [f32]) -> f32 {
     let d = if x.len() < y.len() { x.len() } else { y.len() }
     let xy0 = std.simd.f32x8.splat(0.0)
@@ -202,15 +232,16 @@ pub fn cosine_simd(x: [f32], y: [f32]) -> f32 {
         at += 1
     }
     let den = (sxx * syy).sqrt()
-    if den <= 0.0 { 1.0 } else { 1.0 - sxy / den }
+    if den <= 0.0 { 1.0 } else { total(1.0 - sxy / den) }
 }
 
 /// SIMD distance for `m`: `L2` uses the f32x8 squared-L2 kernel, `Ip` the f32x8 dot and
-/// `Cosine` the single-pass f32x8 dot + both norms.
+/// `Cosine` the single-pass f32x8 dot + both norms. Canonicalises NaN to `+inf` exactly like
+/// [[distance]]. Compares the common prefix only: callers must pass equal-length slices.
 pub fn distance_simd(m: Metric, x: [f32], y: [f32]) -> f32 {
     match m {
         .L2 => l2_sq_simd(x, y),
-        .Ip => 1.0 - dot_simd(x, y),
+        .Ip => total(1.0 - dot_simd_raw(x, y)),
         .Cosine => cosine_simd(x, y),
     }
 }
