@@ -105,7 +105,9 @@ pub fn Sharded.search_into(mut s: Sharded, query: [f32], k: u64, ef: u64, mut ou
             sh.err = if r.is_ok() { 0u8 } else { 1u8 }
         }
     } })
-    let all = Vec.with_capacity(s.nshards * k)
+    let total = s.len()
+    let all_cap = if s.nshards > 0u64 && k <= total / s.nshards { s.nshards * k } else { total }
+    let all = Vec.with_capacity(all_cap)
     for sh in s.shards {
         if sh.err != 0u8 { fail HnswError.Blas }
         for h in sh.out { all.push(h) }
@@ -131,7 +133,8 @@ pub fn Sharded.search_into(mut s: Sharded, query: [f32], k: u64, ef: u64, mut ou
 
 /// Top-`k` hits from a parallel search of every shard, ascending by score and deduped by id.
 pub fn Sharded.search(mut s: Sharded, query: [f32], k: u64, ef: u64) -> Vec<Hit> needs { std.tasks.Tasks } fails { HnswError } {
-    let hits = Vec.with_capacity(k)
+    let total = s.len()
+    let hits = Vec.with_capacity(if k < total { k } else { total })
     s.search_into(query, k, ef, mut hits)?
     hits
 }

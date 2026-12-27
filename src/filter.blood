@@ -5,34 +5,37 @@ namespace trabecule
 
 /// A bitset over internal node indices `0..n`: `1` lets the node through a filtered search.
 pub struct Allow {
+    priv n: u64
     priv bits: Vec<u8>
 }
 
 /// Allows every node index below `n`.
 pub fn Allow.all(n: u64) -> Allow {
-    let nb = (n + 7u64) / 8u64
+    let nb = n / 8u64 + if n % 8u64 == 0u64 { 0u64 } else { 1u64 }
     let bits = Vec.filled(nb, 255u8)
     if nb > 0u64 && n % 8u64 != 0u64 {
         bits[nb - 1u64] = ((1u64 << (n % 8u64)) - 1u64).to_u8()
     }
-    Allow { bits: bits }
+    Allow { n: n, bits: bits }
 }
 
 /// Allows no node index; start here and [[Allow.set]] the survivors.
 pub fn Allow.none(n: u64) -> Allow {
-    let nb = (n + 7u64) / 8u64
-    Allow { bits: Vec.filled(nb, 0u8) }
+    let nb = n / 8u64 + if n % 8u64 == 0u64 { 0u64 } else { 1u64 }
+    Allow { n: n, bits: Vec.filled(nb, 0u8) }
 }
 
-/// Marks internal node index `i` allowed (out-of-range indices are ignored).
+/// Marks internal node index `i` allowed (indices `>= n` are ignored).
 pub fn Allow.set(mut a: Allow, i: u64) {
+    if i >= a.n { return }
     let byte = i / 8u64
     if byte >= a.bits.len() { return }
     a.bits[byte] = a.bits[byte] | (1u64 << (i % 8u64)).to_u8()
 }
 
-/// Whether internal node index `i` is allowed.
+/// Whether internal node index `i` is allowed (`false` for `i >= n`).
 pub fn Allow.has(a: Allow, i: u64) -> bool {
+    if i >= a.n { return false }
     let byte = i / 8u64
     if byte >= a.bits.len() { return false }
     (a.bits[byte].to_u64() & (1u64 << (i % 8u64))) != 0u64
@@ -195,10 +198,11 @@ pub fn Hnsw.search_filtered(h: Hnsw, query: [f32], k: u64, ef: u64, allow: Allow
     let n = h.ids.len()
     let visited = Vec.filled(n, 0u8)
     visited[cur.to_u64()] = 1u8
-    let ch_id = Vec.with_capacity(ef_eff + 1u64)
-    let ch_d = Vec.with_capacity(ef_eff + 1u64)
-    let rh_id = Vec.with_capacity(ef_eff + 1u64)
-    let rh_d = Vec.with_capacity(ef_eff + 1u64)
+    let heap_cap = if ef_eff >= n { n + 1u64 } else { ef_eff + 1u64 }
+    let ch_id = Vec.with_capacity(heap_cap)
+    let ch_d = Vec.with_capacity(heap_cap)
+    let rh_id = Vec.with_capacity(heap_cap)
+    let rh_d = Vec.with_capacity(heap_cap)
     let ep_d = flt_dist(h, query, cur)
     flt_heap_push_min(mut ch_id, mut ch_d, cur, ep_d)
     if allow.has(cur.to_u64()) && h.deleted[cur.to_u64()] == 0u8 {
@@ -254,10 +258,10 @@ pub fn Hnsw.search_filtered(h: Hnsw, query: [f32], k: u64, ef: u64, allow: Allow
 
 /// Exhaustive filtered search over the allow-list: the exact oracle for filtered recall.
 pub fn Hnsw.search_filtered_scan(h: Hnsw, query: [f32], k: u64, allow: Allow) -> Vec<Hit> fails { HnswError } {
-    let out = Vec.with_capacity(k)
     if query.len() != h.dim { fail HnswError.DimMismatch { expected: h.dim, actual: query.len() } }
-    if k == 0u64 { return out }
     let n = h.ids.len()
+    let out = Vec.with_capacity(if k < n { k } else { n })
+    if k == 0u64 { return out }
     let nodes = Vec.with_capacity(n)
     let ds = Vec.with_capacity(n)
     for i in 0..n {
@@ -310,7 +314,7 @@ pub fn rrf_fuse(dense: [Hit], sparse_ids: [u64], sparse_scores: [f32], k: u64, r
     let fids = Vec.with_capacity(dense.len() + sparse_ids.len())
     let fsc = Vec.with_capacity(dense.len() + sparse_ids.len())
     for i in 0..dense.len() {
-        flt_add_fused(mut fids, mut fsc, dense[i].id, 1.0f64 / (rrf_k + i + 1u64).to_f64())
+        flt_add_fused(mut fids, mut fsc, dense[i].id, 1.0f64 / (rrf_k.to_f64() + i.to_f64() + 1.0f64))
     }
     let s_n = if sparse_ids.len() < sparse_scores.len() { sparse_ids.len() } else { sparse_scores.len() }
     let s_ord = Vec.with_capacity(s_n)
@@ -328,7 +332,7 @@ pub fn rrf_fuse(dense: [Hit], sparse_ids: [u64], sparse_scores: [f32], k: u64, r
     }
     for r in 0..s_n {
         let id = sparse_ids[s_ord[r].to_u64()]
-        flt_add_fused(mut fids, mut fsc, id, 1.0f64 / (rrf_k + r + 1u64).to_f64())
+        flt_add_fused(mut fids, mut fsc, id, 1.0f64 / (rrf_k.to_f64() + r.to_f64() + 1.0f64))
     }
     let m = fids.len()
     let ord = Vec.with_capacity(m)
@@ -357,17 +361,20 @@ pub fn rrf_fuse(dense: [Hit], sparse_ids: [u64], sparse_scores: [f32], k: u64, r
 /// any of the `dn` doc tokens (`dim` floats per token, on `dot_simd`).
 pub fn maxsim(query_tokens: [f32], qn: u64, doc_tokens: [f32], dn: u64, dim: u64) -> f32 {
     if qn == 0u64 || dn == 0u64 || dim == 0u64 { return 0.0 }
+    let qavail = query_tokens.len() / dim
+    let davail = doc_tokens.len() / dim
+    let qn_eff = if qn < qavail { qn } else { qavail }
+    let dn_eff = if dn < davail { dn } else { davail }
+    if qn_eff == 0u64 || dn_eff == 0u64 { return 0.0 }
     let total: f32 = 0.0f32
     let qi: u64 = 0u64
-    while qi < qn {
+    while qi < qn_eff {
         let qb = qi * dim
-        if qb + dim > query_tokens.len() { break }
         let qrow = query_tokens[qb..qb + dim]
         let best: f32 = -3.4e38f32
         let di: u64 = 0u64
-        while di < dn {
+        while di < dn_eff {
             let db = di * dim
-            if db + dim > doc_tokens.len() { break }
             let s = dot_simd(qrow, doc_tokens[db..db + dim])
             if s > best { best = s }
             di += 1u64
@@ -382,22 +389,21 @@ pub fn maxsim(query_tokens: [f32], qn: u64, doc_tokens: [f32], dn: u64, dim: u64
 /// `docs` (token units, so doc `j` is `docs[off[j]*dim .. off[j+1]*dim]`); `doc_ids` names them.
 /// Returns up to `k` hits sorted descending by MaxSim (higher is better).
 pub fn rerank_maxsim(query_tokens: [f32], qn: u64, dim: u64, docs: [f32], doc_offsets: [u64], doc_ids: [u64], k: u64) -> Vec<Hit> {
-    let out = Vec.with_capacity(k)
-    if k == 0u64 || qn == 0u64 || dim == 0u64 || doc_offsets.len() < 2u64 { return out }
+    if k == 0u64 || qn == 0u64 || dim == 0u64 || doc_offsets.len() < 2u64 { return Vec.new() }
     let nd = doc_offsets.len() - 1u64
     let m = if doc_ids.len() < nd { doc_ids.len() } else { nd }
+    let out = Vec.with_capacity(if k < m { k } else { m })
+    let max_tok = docs.len() / dim
     let ids = Vec.with_capacity(m)
     let sc = Vec.with_capacity(m)
     for j in 0..m {
-        let t0 = doc_offsets[j]
-        let t1 = doc_offsets[j + 1u64]
-        let dn = if t1 > t0 { t1 - t0 } else { 0u64 }
+        let t0_raw = doc_offsets[j]
+        let t1_raw = doc_offsets[j + 1u64]
+        let t0 = if t0_raw < max_tok { t0_raw } else { max_tok }
+        let t1 = if t1_raw < max_tok { t1_raw } else { max_tok }
+        let dn_eff = if t1 > t0 { t1 - t0 } else { 0u64 }
         let base = t0 * dim
-        let dn_eff = if base < docs.len() && dn > 0u64 {
-            let avail = (docs.len() - base) / dim
-            if dn < avail { dn } else { avail }
-        } else { 0u64 }
-        let dtok = if dn_eff == 0u64 { query_tokens[0..0] } else { docs[base..base + dn_eff * dim] }
+        let dtok = if dn_eff == 0u64 { docs[0..0] } else { docs[base..base + dn_eff * dim] }
         ids.push(doc_ids[j])
         sc.push(maxsim(query_tokens, qn, dtok, dn_eff, dim))
     }
