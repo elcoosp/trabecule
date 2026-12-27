@@ -11,7 +11,18 @@ pub const NONE: u32 = 4294967295u32
 /// Highest level a node may draw; `M = 16` makes level 15 unreachable for realistic sizes.
 pub const LEVEL_CAP: u64 = 16u64
 
-/// Build knobs for [[Hnsw.new]].
+/// Largest supported vector dimension (`Config.dim`).
+pub const MAX_DIM: u64 = 1048576u64
+
+/// Largest supported `Config.m`; keeps `max_m0 = 2 * m` far from overflow.
+pub const MAX_M: u64 = 4096u64
+
+/// Largest supported `Config.ef_construction`; keeps build-time beams bounded.
+pub const MAX_EF_CONSTRUCTION: u64 = 1000000u64
+
+/// Build knobs for [[Hnsw.new]]. `dim` must be in `1..=MAX_DIM`, `m` in `2..=MAX_M`,
+/// `ef_construction` in `1..=MAX_EF_CONSTRUCTION`; any `seed` is accepted. Out-of-range
+/// configs fail with `HnswError.BadConfig` instead of overflowing or over-allocating.
 @derive(Eq, Show, Copy)
 pub struct Config {
     pub dim: u64
@@ -29,7 +40,8 @@ pub struct Hit {
     pub score: f32
 }
 
-/// Why an index call was refused.
+/// Why an index call was refused. `BadConfig` also covers vector/capacity limits
+/// (`MAX_DIM`, `MAX_M`, `MAX_EF_CONSTRUCTION`, and the `u32` node/slot index ceiling).
 @derive(Eq, Show, Copy)
 pub enum HnswError {
     DimMismatch { expected: u64, actual: u64 }
@@ -80,6 +92,7 @@ pub struct Hnsw {
     priv entry: Option<u32>
     priv max_level: u64
     priv head0: Vec<u32>
+    priv in0: Vec<u32>
     priv up_base: Vec<u32>
     priv up_heads: Vec<u32>
     priv slot_to: Vec<u32>
@@ -97,6 +110,13 @@ pub struct Hnsw {
     priv kept: Vec<u32>
 }
 
+/// Maps any NaN distance to `+infinity` so every comparison has a total order. Non-finite
+/// inputs therefore cannot poison the heaps or trap the greedy descent: sorted results stay
+/// finite, and NaN distances sort after every numeric score.
+priv fn total_d(d: f32) -> f32 {
+    if std.f32.is_nan(d) { std.f32.INFINITY } else { d }
+}
+
 @overflow(wrap)
 priv fn mix(x: u64) -> u64 {
     x ^ (x >> 30u64) * 0xbf58476d1ce4e5b9u64
@@ -111,7 +131,9 @@ priv fn splitmix_next(state: u64) -> (u64, u64) {
 
 /// A fresh, empty index `cfg`.
 pub fn Hnsw.new(cfg: Config) -> Hnsw fails { HnswError } {
-    if cfg.dim == 0u64 || cfg.m < 2u64 || cfg.ef_construction == 0u64 { fail HnswError.BadConfig }
+    if cfg.dim == 0u64 || cfg.dim > MAX_DIM || cfg.m < 2u64 || cfg.m > MAX_M || cfg.ef_construction == 0u64 || cfg.ef_construction > MAX_EF_CONSTRUCTION {
+        fail HnswError.BadConfig
+    }
     Hnsw {
         cfg: cfg,
         dim: cfg.dim,
@@ -128,6 +150,7 @@ pub fn Hnsw.new(cfg: Config) -> Hnsw fails { HnswError } {
         entry: Option.None,
         max_level: 0u64,
         head0: Vec.new(),
+        in0: Vec.new(),
         up_base: Vec.new(),
         up_heads: Vec.new(),
         slot_to: Vec.new(),
@@ -205,7 +228,7 @@ pub fn Hnsw.degree(h: Hnsw, node: u32, layer: u64) -> u64 {
 }
 
 /// Appends `nb` to `node`'s list at `layer`. No duplicate check (callers check first).
-priv fn link_push(mut h: Hnsw, node: u32, layer: u64, nb: u32) {
+priv fn link_push(mut h: Hnsw, node: u32, layer: u64, nb: u32) fails { HnswError } {
     let old = h.head(node, layer)
     let s = if h.slot_free.len() > 0u64 {
         let f = h.slot_free.pop() ?? 0u32
@@ -213,12 +236,14 @@ priv fn link_push(mut h: Hnsw, node: u32, layer: u64, nb: u32) {
         h.slot_next[f.to_u64()] = old
         f
     } else {
+        if h.slot_to.len() >= NONE.to_u64() { fail HnswError.BadConfig }
         h.slot_to.push(nb)
         h.slot_next.push(old)
         (h.slot_to.len() - 1u64).to_u32()
     }
     if layer == 0u64 {
         h.head0[node.to_u64()] = s
+        h.in0[nb.to_u64()] += 1u32
     } else {
         let base = h.up_base[node.to_u64()]
         h.up_heads[(base.to_u64() + layer - 1u64)] = s
@@ -230,6 +255,7 @@ priv fn link_clear(mut h: Hnsw, node: u32, layer: u64) {
     let s = h.head(node, layer)
     while s != NONE {
         let nx = h.slot_next[s.to_u64()]
+        if layer == 0u64 { h.in0[h.slot_to[s.to_u64()].to_u64()] -= 1u32 }
         h.slot_free.push(s)
         s = nx
     }
@@ -242,22 +268,22 @@ priv fn link_clear(mut h: Hnsw, node: u32, layer: u64) {
 }
 
 /// Replaces `node`'s list at `layer` with the ids in scratch `chosen`.
-priv fn link_set_chosen(mut h: Hnsw, node: u32, layer: u64) {
+priv fn link_set_chosen(mut h: Hnsw, node: u32, layer: u64) fails { HnswError } {
     link_clear(mut h, node, layer)
     let k = h.chosen.len()
     for i in 0..k {
         let nb = h.chosen[i]
-        link_push(mut h, node, layer, nb)
+        link_push(mut h, node, layer, nb)?
     }
 }
 
 /// Replaces `node`'s list at `layer` with the ids in scratch `kept`.
-priv fn link_set_kept(mut h: Hnsw, node: u32, layer: u64) {
+priv fn link_set_kept(mut h: Hnsw, node: u32, layer: u64) fails { HnswError } {
     link_clear(mut h, node, layer)
     let k = h.kept.len()
     for i in 0..k {
         let nb = h.kept[i]
-        link_push(mut h, node, layer, nb)
+        link_push(mut h, node, layer, nb)?
     }
 }
 
@@ -285,10 +311,11 @@ priv fn link_has(h: Hnsw, node: u32, layer: u64, nb: u32) -> bool {
 priv fn dist_node(h: Hnsw, q: [f32], node: u32) -> f32 needs { blas.Blas } fails { HnswError } {
     let base = node.to_u64() * h.dim
     let row = h.vectors.view_of()[base..base + h.dim]
-    match h.kernel {
+    let raw = match h.kernel {
         .Simd => distance_simd(h.metric, q, row),
         .Blas => distance(h.metric, q, row) catch { _ => fail HnswError.Blas },
     }
+    total_d(raw)
 }
 
 /// Distance between the stored vectors of two nodes, dispatched on `h.kernel`.
@@ -297,10 +324,11 @@ priv fn dist_pair(h: Hnsw, a: u32, b: u32) -> f32 needs { blas.Blas } fails { Hn
     let bb = b.to_u64() * h.dim
     let ra = h.vectors.view_of()[ab..ab + h.dim]
     let rb = h.vectors.view_of()[bb..bb + h.dim]
-    match h.kernel {
+    let raw = match h.kernel {
         .Simd => distance_simd(h.metric, ra, rb),
         .Blas => distance(h.metric, ra, rb) catch { _ => fail HnswError.Blas },
     }
+    total_d(raw)
 }
 
 /// Bumps the visit stamp and zeroes it after `u32.MAX` uses.
@@ -483,7 +511,7 @@ priv fn greedy(h: Hnsw, q: [f32], start: u32, layer: u64) -> u32 needs { blas.Bl
             let nb = tos[s.to_u64()]
             let base = nb.to_u64() * dim
             let row = vecs[base..base + dim]
-            let d = if simd { distance_simd(metric, q, row) } else { distance(metric, q, row) catch { _ => fail HnswError.Blas } }
+            let d = total_d(if simd { distance_simd(metric, q, row) } else { distance(metric, q, row) catch { _ => fail HnswError.Blas } })
             if d < best_d {
                 best_d = d
                 best = nb
@@ -544,7 +572,7 @@ priv fn search_layer_sc(h: Hnsw, mut sc: SearchScratch, q: [f32], ep: u32, ep_d:
                 vis[nbi] = st
                 let base = nbi * dim
                 let row = vecs[base..base + dim]
-                let d = if simd { distance_simd(metric, q, row) } else { distance(metric, q, row) catch { _ => fail HnswError.Blas } }
+                let d = total_d(if simd { distance_simd(metric, q, row) } else { distance(metric, q, row) catch { _ => fail HnswError.Blas } })
                 let worst = sc.rh[0].d
                 if sc.rh.len() < ef || d < worst {
                     heap_push_min(mut sc.ch, nb, d)
@@ -563,6 +591,7 @@ priv fn search_layer_sc(h: Hnsw, mut sc: SearchScratch, q: [f32], ep: u32, ep_d:
 /// Inserts `v` under caller `id`; returns the internal node index.
 pub fn Hnsw.insert(mut h: Hnsw, id: u64, v: [f32]) -> u64 fails { HnswError } {
     if v.len() != h.dim { fail HnswError.DimMismatch { expected: h.dim, actual: v.len() } }
+    if h.ids.len() >= NONE.to_u64() { fail HnswError.BadConfig }
     provide { blas.Ref } {
         let n = h.ids.len().to_u32()
         for x in v { h.vectors.push(x) }
@@ -571,6 +600,7 @@ pub fn Hnsw.insert(mut h: Hnsw, id: u64, v: [f32]) -> u64 fails { HnswError } {
         let lv = draw_level(mut h)
         h.levels.push(lv.to_u8())
         h.head0.push(NONE)
+        h.in0.push(0u32)
         h.up_base.push(NONE)
         if lv >= 1u64 {
             h.up_base[n.to_u64()] = h.up_heads.len().to_u32()
@@ -586,43 +616,74 @@ pub fn Hnsw.insert(mut h: Hnsw, id: u64, v: [f32]) -> u64 fails { HnswError } {
         let ep = ep_start
         let layer = h.max_level
         while layer > lv {
-            ep = greedy(h, v, ep, layer) catch { _ => fail HnswError.Blas }
+            ep = greedy(h, v, ep, layer)?
             layer -= 1u64
         }
         let cur = ep
-        let cur_d = dist_node(h, v, cur) catch { _ => fail HnswError.Blas }
+        let cur_d = dist_node(h, v, cur)?
         let top = if lv < h.max_level { lv } else { h.max_level }
         loop (l: u64 = top) {
-            search_layer(mut h, v, cur, cur_d, h.ef_construction, l) catch { _ => fail HnswError.Blas }
+            search_layer(mut h, v, cur, cur_d, h.ef_construction, l)?
             let cand_n = h.scratch.rh.len()
             h.sel_c.clear()
             h.sel_d.clear()
             for i in 0..cand_n { h.sel_c.push(h.scratch.rh[i].id) }
             for i in 0..cand_n { h.sel_d.push(h.scratch.rh[i].d) }
             let cap = if l == 0u64 { h.max_m0 } else { h.m }
-            select_heuristic(mut h, n, cap, true) catch { _ => fail HnswError.Blas }
+            select_heuristic(mut h, n, cap, true)?
             h.chosen.clear()
             for i in 0..h.kept.len() { h.chosen.push(h.kept[i]) }
-            link_set_chosen(mut h, n, l)
+            link_set_chosen(mut h, n, l)?
             let ci: u64 = 0
             while ci < h.chosen.len() {
                 let nb = h.chosen[ci]
                 if !link_has(h, nb, l, n) {
-                    link_push(mut h, nb, l, n)
+                    link_push(mut h, nb, l, n)?
                     let deg = h.degree(nb, l)
                     if deg > cap {
                         load_list(mut h, nb, l)
                         h.sel_c.clear()
                         for i in 0..h.sc_id.len() { h.sel_c.push(h.sc_id[i]) }
-                        select_heuristic(mut h, nb, cap, false) catch { _ => fail HnswError.Blas }
-                        link_set_kept(mut h, nb, l)
+                        select_heuristic(mut h, nb, cap, false)?
+                        if l == 0u64 {
+                            let entry_id = h.entry ?? NONE
+                            let cand_n = h.sc_id.len()
+                            for i in 0..cand_n {
+                                let x = h.sc_id[i]
+                                if x != entry_id && h.in0[x.to_u64()] <= 1u32 {
+                                    let held = false
+                                    for j in 0..h.kept.len() {
+                                        if h.kept[j] == x { held = true }
+                                    }
+                                    if !held {
+                                        if h.kept.len() < cap {
+                                            h.kept.push(x)
+                                        } else {
+                                            let vi = cap
+                                            for j in 0..h.kept.len() {
+                                                if vi == cap {
+                                                    let y = h.kept[j]
+                                                    if y == entry_id || h.in0[y.to_u64()] > 1u32 { vi = j }
+                                                }
+                                            }
+                                            if vi < cap {
+                                                h.kept[vi] = x
+                                            } else if n != x && !link_has(h, n, 0u64, x) && h.degree(n, 0u64) < cap {
+                                                link_push(mut h, n, 0u64, x)?
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        link_set_kept(mut h, nb, l)?
                     }
                 }
                 ci += 1u64
             }
             if l == 0u64 { break }
             cur = h.chosen[0]
-            cur_d = dist_node(h, v, cur) catch { _ => fail HnswError.Blas }
+            cur_d = dist_node(h, v, cur)?
             continue(l - 1u64)
         }
         if lv > h.max_level {
@@ -636,9 +697,9 @@ pub fn Hnsw.insert(mut h: Hnsw, id: u64, v: [f32]) -> u64 fails { HnswError } {
 /// Top-`k` nearest neighbours of `query`, beam width `ef` (clamped to at least `k`). Tombstoned
 /// nodes are skipped; ties keep the lower internal node first.
 pub fn Hnsw.search(mut h: Hnsw, query: [f32], k: u64, ef: u64) -> Vec<Hit> fails { HnswError } {
-    let hits = Vec.with_capacity(k)
-    h.search_into(query, k, ef, mut hits) catch { _ => fail HnswError.Blas }
-    ()
+    let cap = if k < h.ids.len() { k } else { h.ids.len() }
+    let hits = Vec.with_capacity(cap)
+    h.search_into(query, k, ef, mut hits)?
     hits
 }
 
@@ -674,7 +735,9 @@ priv fn search_core(h: Hnsw, mut sc: SearchScratch, query: [f32], k: u64, ef: u6
         cur_ep = greedy(h, query, cur_ep, l)?
         l -= 1u64
     }
-    let ef_eff = if ef < k { k } else { ef }
+    let ef_raw = if ef < k { k } else { ef }
+    let n = h.ids.len()
+    let ef_eff = if ef_raw > n { n } else { ef_raw }
     let ep_d = dist_node(h, query, cur_ep)?
     search_layer_sc(h, mut sc, query, cur_ep, ep_d, ef_eff, 0u64)?
     let found = sc.rh.len()
@@ -818,11 +881,12 @@ pub fn Hnsw.validate(h: Hnsw) -> Invariants {
 
 /// Brute-force top-`k` over live nodes: the exact ground truth for recall measurements.
 pub fn Hnsw.brute_force(h: Hnsw, query: [f32], k: u64) -> Vec<Hit> fails { HnswError } {
+    if query.len() != h.dim { fail HnswError.DimMismatch { expected: h.dim, actual: query.len() } }
     let all = Vec.with_capacity(h.ids.len())
     provide { blas.Ref } {
         for i in 0..h.ids.len() {
             if h.deleted[i] == 0u8 {
-                let d = dist_node(h, query, i.to_u32()) catch { _ => fail HnswError.Blas }
+                let d = dist_node(h, query, i.to_u32())?
                 all.push(Hit { id: h.ids[i], score: d })
             }
         }
@@ -841,7 +905,8 @@ pub fn Hnsw.brute_force(h: Hnsw, query: [f32], k: u64) -> Vec<Hit> fails { HnswE
         ord[b] = key
         a += 1u64
     }
-    let out = Vec.with_capacity(k)
+    let cap = if k < n { k } else { n }
+    let out = Vec.with_capacity(cap)
     let i: u64 = 0u64
     while i < n && i < k {
         out.push(all[ord[i].to_u64()])
