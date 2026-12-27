@@ -48,6 +48,7 @@ Every claim names its evidence. Anything without a measured evidence line is lis
 | SLO gates recorded in slo.toml and checked by tests | `slo.toml`, `slo_tests.blood`, `SLO.md` | native |
 | Tombstoned ids never reappear and the graph stays navigable | `hnsw_tests.blood` | native |
 | The README five-line DX compiles and runs | `hnsw_tests.blood` `dx:` test | native |
+| coag dogfood gate: three 512-exec campaigns (HNSW index/order/Remove/snapshot, Scalar8 bounds, hostile-byte decoders) on 4 workers, 0 failures, ledger ratchet `Pass`; 20k-exec swarm campaigns on hnsw seeds 1001/2002/5005, scalar8 seed 3003 and decode seed 4004, 0 failures after fixes | `tests/coag_tests.blood`, `bench/coag_long_tests.blood`, `ledger/trabecule-*.jsonl`, `ledger/long-*.jsonl` | native, `coag` v0.1.0 (GitHub) |
 
 ## Open (not measured, not claimed)
 

@@ -1,0 +1,1 @@
+{"schema_version":1,"campaign":"trabecule-scalar8","run":"2026-12-27T19:55:30.803079Z","execs":20000,"exec_per_s":12013,"edges":4,"edge_buckets":4,"milestones":0,"corpus":{"entries":2,"minimised":2,"bytes":176},"fitness":{"mode":"fast","mean_energy":1.001602564102564,"explore_ratio":0.7},"verdict":"Sampled","failures":[]}

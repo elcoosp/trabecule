@@ -113,7 +113,11 @@ blood run main                                             # bench/run.blood, wr
   hostile-byte decoding; 512-exec CI gate with ledger ratchet (`tests/coag_tests.blood`,
   `ledger/trabecule-*.jsonl`); env-driven long campaign runner (`bench/coag_long_tests.blood`).
   Found and fixed: snapshot kernel loss (reserved header byte 7, `BadKernel`) and layer-0
-  reachability at m=2 (protected `parent0` edges + reparenting). 145/145 tests, lint 0, check ok.
+  reachability at m=2 (protected `parent0` edges + reparenting via `adopt_child`). A 4-subagent
+  20k-exec swarm ran seeds 1001/2002/3003/4004: hnsw 1001, scalar8 3003 and decode 4004 were
+  clean; hnsw 2002 found 1,298 failures (741 invariant + 557 target exact-recall property, the
+  latter corrected) and is clean at 20k after the fix, along with hnsw 5005. Long ledgers
+  committed under `ledger/long-*.jsonl`. 145/145 tests, lint 0, check ok.
 
 - **2026-12-27 — v0.6.1 (residuals closed).** Accessors return `Option` instead of trapping
   (`Scalar8.code`, `Pq.code`/`codebook`, `Ivf.row`/`centroid`, `IvfPq.centroid`/`code`/

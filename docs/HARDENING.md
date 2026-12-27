@@ -117,6 +117,15 @@ tag `v0.1.0` (`e28edde`), with capabilities declared per subpackage dependency. 
   `parent0` spanning edge per node (entry changes and insertions both record it), the guard
   protecting `parent0[x] == nb` in addition to `in0 <= 1`, and reparenting to the new node (with
   a non-child eviction via `link_remove0`) when the kept list has no evictable neighbour.
+- **Second reachability hole at `ef_construction = 1`.** The 20k-exec swarm campaign on seed
+  2002 found 741 invariant failures (unreachable 1–2, `m = 2`, `efc = 1`, reversed insertion):
+  the new node was itself the protected child and the prune kept list had no evictable neighbour
+  (all kept nodes were protected children of the pruning node), so the fallback `new -> x` was
+  skipped because `x == new`. Fixed by `adopt_child`, which reparents a sibling to the new node
+  when the new node is the child (and evicts a non-child when the parent is at its degree cap).
+  After this fix the same seed runs 20,000 executions with 0 failures.
+  The campaign's other 557 failures were the target asserting exact top-k at `ef >= n`; HNSW is
+  approximate even with a large beam, so the property now checks `hits.len() == min(k, n)`.
 - **coag packaging / ergonomics findings** (reported): the v0.1.0 `caps: []` subpackage
   manifests blocked external consumers until elcoosp/coag#2 and #3 (fixed at tag `v0.1.0`), and
   `Target::run` is strictly pure in v0.1.0, so capability-bearing APIs (`Pq.fit_seeded`,
@@ -124,4 +133,10 @@ tag `v0.1.0` (`e28edde`), with capabilities declared per subpackage dependency. 
 
 Campaign gate evidence: three 512-exec campaigns on 4 workers, 0 failures, edges/buckets
 `hnsw 8/3`, `scalar8 3/3`, `decode 6/2`, ratchet `Pass` against the committed ledgers.
-Long-campaign numbers from the swarm are recorded in `docs/STATUS.md`.
+
+Long-campaign swarm evidence (20,000 execs each, 4 workers):
+- `hnsw` seeds 1001 and 5005: 0 failures, edges 8, buckets 3 / 4 (`ledger/long-hnsw.jsonl`).
+- `hnsw` seed 2002: 1,298 failures on the pre-fix commit; after `adopt_child` 0 failures
+  (20,000 execs, 572 exec/s), edges 8, buckets 3.
+- `scalar8` seed 3003: 0 failures, edges 4, buckets 4 (`ledger/long-scalar8.jsonl`).
+- `decode` seed 4004: 0 failures, edges 6, buckets 2 (`ledger/long-decode.jsonl`).

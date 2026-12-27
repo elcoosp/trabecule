@@ -212,9 +212,13 @@ Coverage is the `(edges, edge_buckets)` pair in the ledger, ratcheted with `coag
 in coag v0.1.0 so those paths cannot be campaign targets yet (finding reported to coag); they stay
 covered by `tests/pq_tests.blood` and `tests/ivf_tests.blood`.
 
-Findings from the campaigns (details in `docs/HARDENING.md`): the snapshot now persists `Config.kernel`
-(reserved header byte, `StoreError.BadKernel`), and HNSW layer-0 reachability is guaranteed by
-protected parent edges with reparenting when a prune overflows the degree cap.
+Last runs (2026-12-27, Blood 0.0.25): CI gate 3 x 512 execs, 0 failures, ratchet `Pass`;
+20,000-exec swarm campaigns on `hnsw` (seeds 1001, 2002, 5005), `scalar8` (seed 3003) and
+`decode` (seed 4004), 0 failures after fixes. Findings from the campaigns (details in
+`docs/HARDENING.md`): the snapshot now persists `Config.kernel` (reserved header byte,
+`StoreError.BadKernel`), and HNSW layer-0 reachability is guaranteed by protected parent edges
+with sibling reparenting when a prune overflows the degree cap; the pre-fix seed 2002 campaign
+recorded 1,298 invariant failures, and the same seed is clean after the fix.
 
 ## Compared to alternatives
 
