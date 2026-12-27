@@ -86,3 +86,18 @@ test "datasets read_ivecs reads a two-row fixture and refuses truncation" {
     negative[19] = 255u8
     assert (try read_ivecs_table(negative.view_of())) is .Err(.Shape)
 }
+
+
+test "datasets refuse huge declared dimensions in short buffers" {
+    let w = std.bytes.Writer.new()
+    w.push_u32_le(2147483647u32)
+    w.push_u32_le(0u32)
+    let fv = w.into_vec()
+    assert (try read_fvecs(fv.view_of())) is .Err(.Truncated)
+    assert (try read_ivecs_table(fv.view_of())) is .Err(.Truncated)
+    let w2 = std.bytes.Writer.new()
+    w2.push_u32_le(2147483647u32)
+    let hdr = w2.into_vec()
+    assert (try read_fvecs(hdr.view_of())) is .Err(.Truncated)
+    assert (try read_ivecs(hdr.view_of())) is .Err(.Truncated)
+}

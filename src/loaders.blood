@@ -49,6 +49,7 @@ pub fn gguf_matrix(bytes: [u8], tensor_name: str) -> Matrix fails { LoaderError 
     if t.byte_len != rows * row_bytes { fail LoaderError.Shape }
     let span = gguf.tensor_data_span(info, t) ?? (fail LoaderError.BadGguf)
     let raw = span.slice(bytes) ?? (fail LoaderError.BadGguf)
+    if raw.len() < rows * row_bytes { fail LoaderError.BadGguf }
     let n = rows * dim
     let out = Vec.with_capacity(n)
     for k in 0..n {
@@ -80,13 +81,19 @@ pub fn arrow_vectors(bytes: [u8], column: str) -> Matrix fails { LoaderError } {
             let ls = fl.list_size()
             if ls == 0u64 { fail LoaderError.Shape }
             let n = fl.len()
+            if fl.offset() > std.u64.MAX / ls { fail LoaderError.Shape }
             let start = fl.offset() * ls
+            if n > std.u64.MAX / ls { fail LoaderError.Shape }
+            let total = n * ls
+            if start > std.u64.MAX - total { fail LoaderError.Shape }
+            let need = start + total
+            if n > std.u64.MAX - rows { fail LoaderError.Shape }
             if fl.values() is .Primitive(p) {
                 if !(p.data_type() is .Float32) || p.byte_width() != 4u64 {
                     fail LoaderError.UnsupportedDtype
                 }
                 if p.null_count() > 0u64 { fail LoaderError.NullValue }
-                if n > 0u64 && p.len() < start + n * ls { fail LoaderError.Shape }
+                if n > 0u64 && p.len() < need { fail LoaderError.Shape }
                 if dim == 0u64 { dim = ls } else if dim != ls { fail LoaderError.Shape }
                 for i in 0..n {
                     for j in 0..ls {
@@ -110,6 +117,7 @@ pub fn arrow_vectors(bytes: [u8], column: str) -> Matrix fails { LoaderError } {
                     if dim == 0u64 { dim = width } else if dim != width { fail LoaderError.Shape }
                     for k in 0..width { out.push(p.f32_at(s + k)) }
                 }
+                if la.len() > std.u64.MAX - rows { fail LoaderError.Shape }
                 rows += la.len()
             } else { fail LoaderError.UnsupportedDtype }
         } else { fail LoaderError.UnsupportedLayout }

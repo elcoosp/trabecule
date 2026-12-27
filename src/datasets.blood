@@ -26,6 +26,8 @@ pub struct IdTable {
 }
 
 priv fn record_count(bytes: [u8], dim: u64) -> u64 fails { DatasetError } {
+    if bytes.len() < 4u64 { fail DatasetError.Truncated }
+    if dim > (bytes.len() - 4u64) / 4u64 { fail DatasetError.Truncated }
     let stride = 4u64 + dim * 4u64
     let n = bytes.len() / stride
     if n == 0u64 || bytes.len() % stride != 0u64 { fail DatasetError.Truncated }

@@ -1,0 +1,212 @@
+/// Hostile-byte hardening: deterministic fuzz over the untrusted decoders plus targeted
+/// malformed snapshots. Every call must return a value or its typed error, never trap.
+namespace trabecule
+
+@overflow(wrap)
+priv fn hf_mix(x: u64) -> u64 {
+    x ^ (x >> 30u64) * 0xbf58476d1ce4e5b9u64
+}
+
+@overflow(wrap)
+priv fn hf_next(state: u64) -> u64 {
+    let s = state + 0x9e3779b97f4a7c15u64
+    hf_mix(hf_mix(s) ^ 0u64)
+}
+
+priv fn hf_seal(body: Vec<u8>) -> Vec<u8> {
+    let d = std.hash.blake3(body.view_of())
+    let out = Vec.with_capacity(body.len() + 32u64)
+    for x in body { out.push(x) }
+    for x in d { out.push(x) }
+    out
+}
+
+priv fn hf_body(dim: u64, m: u64, efc: u64, seed: u64, n: u64, metric: u8) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    for x in MAGIC { b.push_byte(x) }
+    b.push_byte(FORMAT_VERSION)
+    b.push_byte(metric)
+    b.push_byte(0u8)
+    b.push_byte(0u8)
+    b.push_u64_le(dim)
+    b.push_u64_le(m)
+    b.push_u64_le(efc)
+    b.push_u64_le(seed)
+    b.push_u64_le(n)
+    b
+}
+
+priv fn hf_row(mut b: std.bytes.Bytes, id: u64, dead: u8, dim: u64) {
+    b.push_u64_le(id)
+    b.push_byte(dead)
+    for k in 0..dim { b.push_u32_le(k.to_u32()) }
+}
+
+priv fn hf_store(dim: u64, m: u64, efc: u64, seed: u64, n: u64, dead: u8) -> Vec<u8> {
+    let b = hf_body(dim, m, efc, seed, n, 0u8)
+    if n == 1u64 { hf_row(mut b, 1u64, dead, dim) }
+    hf_seal(std.bytes.Bytes.into_vec(move b))
+}
+
+test "fuzz decoders never trap on pseudo-random buffers" {
+    let state: u64 = 0x243f6a8885a308d3u64
+    for _ in 0..2000u64 {
+        state = hf_next(state)
+        let len = state % 1025u64
+        let buf = Vec.with_capacity(len)
+        let st = state
+        for _ in 0..len {
+            st = hf_next(st)
+            buf.push((hf_mix(st) >> 56u64).to_u8())
+        }
+        let r1 = try Hnsw.from_bytes(buf.view_of())
+        assert r1.is_ok() || r1.is_err()
+        let r2 = try read_fvecs(buf.view_of())
+        assert r2.is_ok() || r2.is_err()
+        let r3 = try read_ivecs_table(buf.view_of())
+        assert r3.is_ok() || r3.is_err()
+        let r4 = try gguf_matrix(buf.view_of(), "t")
+        assert r4.is_ok() || r4.is_err()
+        let r5 = try arrow_vectors(buf.view_of(), "v")
+        assert r5.is_ok() || r5.is_err()
+    }
+}
+
+test "harden store rejects a tiny body and huge declared sizes before allocating" {
+    let tiny: [u8; 16] = [0u8; 16]
+    assert (try Hnsw.from_bytes(tiny)) is .Err(.Truncated)
+    let e = hf_body(4u64, 4u64, 16u64, 0u64, 0u64, 0u8)
+    let empty_digest = hf_seal(std.bytes.Bytes.into_vec(move e))
+    assert (try Hnsw.from_bytes(empty_digest.view_of()[0..40u64])) is .Err(.Truncated)
+    let huge_dim = hf_body(1099511627776u64, 4u64, 16u64, 0u64, 1u64, 0u8)
+    let hd = hf_seal(std.bytes.Bytes.into_vec(move huge_dim))
+    assert (try Hnsw.from_bytes(hd.view_of())).is_err()
+    let huge_n = hf_body(1u64, 4u64, 16u64, 0u64, std.u64.MAX, 0u8)
+    let hn = hf_seal(std.bytes.Bytes.into_vec(move huge_n))
+    assert (try Hnsw.from_bytes(hn.view_of())) is .Err(.Truncated)
+}
+
+test "harden store rejects bad config, magic, version, metric and flags" {
+    let zero_dim = hf_store(0u64, 4u64, 16u64, 0u64, 0u64, 0u8)
+    assert (try Hnsw.from_bytes(zero_dim.view_of())) is .Err(.Rebuild)
+    let zero_m = hf_store(2u64, 0u64, 16u64, 0u64, 0u64, 0u8)
+    assert (try Hnsw.from_bytes(zero_m.view_of())) is .Err(.Rebuild)
+    let one_m = hf_store(2u64, 1u64, 16u64, 0u64, 0u64, 0u8)
+    assert (try Hnsw.from_bytes(one_m.view_of())) is .Err(.Rebuild)
+    let huge_m = hf_store(2u64, std.u64.MAX, 16u64, 0u64, 0u64, 0u8)
+    assert (try Hnsw.from_bytes(huge_m.view_of())) is .Err(.Rebuild)
+    let zero_ef = hf_store(2u64, 4u64, 0u64, 0u64, 0u64, 0u8)
+    assert (try Hnsw.from_bytes(zero_ef.view_of())) is .Err(.Rebuild)
+    let huge_ef = hf_store(2u64, 4u64, std.u64.MAX, 0u64, 0u64, 0u8)
+    assert (try Hnsw.from_bytes(huge_ef.view_of())) is .Err(.Rebuild)
+    let bad_metric = hf_body(2u64, 4u64, 16u64, 0u64, 0u64, 9u8)
+    let bm = hf_seal(std.bytes.Bytes.into_vec(move bad_metric))
+    assert (try Hnsw.from_bytes(bm.view_of())) is .Err(.BadMetric)
+    let b0 = hf_body(2u64, 4u64, 16u64, 0u64, 0u64, 0u8)
+    let magic_body = std.bytes.Bytes.into_vec(move b0)
+    magic_body[0u64] = 0u8
+    let bad_magic = hf_seal(magic_body)
+    assert (try Hnsw.from_bytes(bad_magic.view_of())) is .Err(.BadMagic)
+    let b1 = hf_body(2u64, 4u64, 16u64, 0u64, 0u64, 0u8)
+    let version_body = std.bytes.Bytes.into_vec(move b1)
+    version_body[4u64] = 2u8
+    let bad_version = hf_seal(version_body)
+    assert (try Hnsw.from_bytes(bad_version.view_of())) is .Err(.BadVersion)
+    let bad_flags = hf_store(2u64, 4u64, 16u64, 0u64, 1u64, 2u8)
+    assert (try Hnsw.from_bytes(bad_flags.view_of())) is .Err(.BadFlags)
+}
+
+test "harden store rejects truncated records, duplicate ids, trailing bytes and bad hash" {
+    let b = hf_body(4u64, 4u64, 16u64, 0u64, 1u64, 0u8)
+    b.push_u64_le(7u64)
+    b.push_byte(0u8)
+    b.push_u32_le(0u32)
+    b.push_u32_le(0u32)
+    let mid = hf_seal(std.bytes.Bytes.into_vec(move b))
+    assert (try Hnsw.from_bytes(mid.view_of())) is .Err(.Truncated)
+    let dup = hf_body(1u64, 4u64, 16u64, 0u64, 2u64, 0u8)
+    hf_row(mut dup, 5u64, 0u8, 1u64)
+    hf_row(mut dup, 5u64, 0u8, 1u64)
+    let dup_bytes = hf_seal(std.bytes.Bytes.into_vec(move dup))
+    assert (try Hnsw.from_bytes(dup_bytes.view_of())) is .Err(.DuplicateId)
+    let trail = hf_body(1u64, 4u64, 16u64, 0u64, 1u64, 0u8)
+    hf_row(mut trail, 5u64, 0u8, 1u64)
+    trail.push_byte(0u8)
+    let trail_bytes = hf_seal(std.bytes.Bytes.into_vec(move trail))
+    assert (try Hnsw.from_bytes(trail_bytes.view_of())) is .Err(.Trailing)
+    let valid = hf_store(2u64, 4u64, 16u64, 0u64, 1u64, 0u8)
+    valid[20u64] ^= 1u8
+    assert (try Hnsw.from_bytes(valid.view_of())) is .Err(.BadHash)
+}
+
+test "harden store empty index round-trips and hashes consistently" {
+    let idx = Hnsw.new(Config { dim: 4u64, m: 4u64, ef_construction: 16u64, seed: 0u64 })?
+    let bytes = idx.to_bytes()
+    assert bytes.len() == 80u64
+    let back = Hnsw.from_bytes(bytes.view_of())?
+    assert back.len() == 0u64
+    let h1 = idx.content_hash()
+    let h2 = back.content_hash()
+    for i in 0..32u64 { assert h1[i] == h2[i] }
+    let again = back.to_bytes()
+    assert again.len() == bytes.len()
+    for i in 0..bytes.len() { assert bytes[i] == again[i] }
+}
+
+priv fn hf_gguf_bytes(dim0: u64, dim1: u64, dtype: u32) -> Vec<u8> {
+    let w = std.bytes.Writer.new()
+    w.push_u32_le(gguf.MAGIC_LE)
+    w.push_u32_le(3u32)
+    w.push_u64_le(1u64)
+    w.push_u64_le(0u64)
+    w.push_u64_le(3u64)
+    w.push_bytes("emb")
+    w.push_u32_le(2u32)
+    w.push_u64_le(dim0)
+    w.push_u64_le(dim1)
+    w.push_u32_le(dtype)
+    w.push_u64_le(0u64)
+    for _ in 0..29u64 { w.push_u8(0u8) }
+    for _ in 0..4u64 { w.push_u32_le(0u32) }
+    w.into_vec()
+}
+
+priv fn hf_arrow_fixture() -> std.bytes.Bytes fails { arrow.Error } {
+    let fb = arrow.Float32Builder.with_capacity(4u64)
+    for v in [1.0f32, 2.0, 3.0, 4.0] { fb.append(v) }
+    let item = arrow.Field.new("item", .Float32, false)
+    let fsl = arrow.Array.FixedSizeList(
+        arrow.FixedSizeListArray.from_parts(item.clone(), 2, fb.finish(), arrow.NullBuffer.none(2u64), 0u64, 2u64)?
+    )
+    let dt: arrow.DataType = .FixedSizeList { item: Box.new(arrow.Field.new("item", .Float32, false)), list_size: 2 }
+    let schema = arrow.Schema.new([arrow.Field.new("vec", move dt, false)])
+    let batch = arrow.RecordBatch.new(schema.clone(), [move fsl])?
+    arrow.write_file(schema, [move batch])?
+}
+
+test "harden loaders refuse hostile gguf shapes and truncated arrow bytes" {
+    let zero = hf_gguf_bytes(0u64, 2u64, 0u32)
+    assert (try gguf_matrix(zero.view_of(), "emb")).is_err()
+    let huge = hf_gguf_bytes(std.u64.MAX, 2u64, 0u32)
+    let hr = try gguf_matrix(huge.view_of(), "emb")
+    assert hr.is_ok() || hr.is_err()
+    let empty: [u8; 0] = []
+    assert (try arrow_vectors(empty, "vec")) is .Err(.BadArrow)
+    let bytes = hf_arrow_fixture()?
+    let half = bytes.len() / 2u64
+    let truncated: [u8] = bytes.view_of()[0..half]
+    assert (try arrow_vectors(truncated, "vec")) is .Err(.BadArrow)
+}
+
+test "harden datasets refuse huge declared dimensions without reading past the buffer" {
+    let w = std.bytes.Writer.new()
+    w.push_u32_le(2147483647u32)
+    w.push_u32_le(0u32)
+    let fv = w.into_vec()
+    assert (try read_fvecs(fv.view_of())) is .Err(.Truncated)
+    assert (try read_ivecs_table(fv.view_of())) is .Err(.Truncated)
+    let w2 = std.bytes.Writer.new()
+    w2.push_u32_le(2147483647u32)
+    let only_header = w2.into_vec()
+    assert (try read_fvecs(only_header.view_of())) is .Err(.Truncated)
+}
