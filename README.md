@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="https://cdn.jsdelivr.net/gh/elcoosp/trabecule@main/docs/logo.png" alt="trabecule logo" width="300"/>
+  <img src="docs/logo.png" alt="trabecule logo" width="300"/>
   <p>
     <strong>An approximate nearest neighbour index in pure Blood: HNSW over BLAS distances, graph invariants proved in-language, no GC and no <code>unsafe</code>.</strong><br/>
     trabecule implements HNSW (the hnswlib algorithm) on flat SoA buffers, IVF and product quantization on <code>pkg/kmeans</code>, and filtered search with ColBERT MaxSim rerank. Distances go through the real <code>blas.Blas</code> contract, SIMD kernels use <code>std.simd</code>, and the HNSW link-degree invariant is proved exhaustively with <code>pkg/verify</code> — with a mutation gate that catches a removed guard. It targets Blood developers who need vectors searchable on a laptop, a server or a browser tab: a warm search allocates zero heap bytes and a 59 KB wasm build runs in one HTML page.
