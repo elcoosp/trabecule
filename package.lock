@@ -85,6 +85,15 @@ Lock {
       deps: ["verify"]
     }
     LockedDep {
+      name: "decimal"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.25"
+      commit: "427981f4d5a53da52eaa1f70b75170bd23c2de46"
+      hash: "blake3:918f0356d5f8815f6728cfc382a3557830a76ac40cb9e5f049c0be0b02c6ac98"
+      path: "pkg/decimal"
+    }
+    LockedDep {
       name: "fibrine.core"
       url: "https://github.com/elcoosp/fibrine.git"
       version: "0.1.0"
@@ -109,6 +118,24 @@ Lock {
       commit: "427981f4d5a53da52eaa1f70b75170bd23c2de46"
       hash: "blake3:80d3a518852204486ce324a128484d8675e80f068e78dc4f85ef5b99273f6ce1"
       path: "pkg/gguf"
+    }
+    LockedDep {
+      name: "glotte"
+      url: "https://github.com/elcoosp/glotte.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.2.1"
+      commit: "89cbdc0732734cf89a3a37f50f94eb18136e2352"
+      hash: "blake3:23e15852e1c5abb202ff737c914d25a03b5254c19cba28d3cc4bdf233da305f9"
+      path: "glotte"
+      deps: ["decimal", "glotte.data"]
+    }
+    LockedDep {
+      name: "glotte.data"
+      url: "https://github.com/elcoosp/glotte.git"
+      version: "0.1.0"
+      commit: "89cbdc0732734cf89a3a37f50f94eb18136e2352"
+      hash: "blake3:4972bc3c3b86a7d355493343236db25cb0d83f7f073c27bde648455d529262ac"
+      path: "glotte.data"
     }
     LockedDep {
       name: "kmeans"

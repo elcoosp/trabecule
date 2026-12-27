@@ -1,0 +1,33 @@
+/// trabecule x glotte: equal-score search ties are broken by CLDR collation for the locale.
+namespace trabecule
+
+test "glotte collation breaks equal-score text hits (sv-SE)" {
+    let t = TextIndex.new("sv-SE", TEXT_DIM)?
+    let _ = t.add("zebra")?
+    let _ = t.add("apple")?
+    let _ = t.add("Äpple")?
+    let hits = t.search("", 3u64, 16u64)?
+    assert hits.len() == 3u64
+    assert hits[0].text == "apple"
+    assert hits[1].text == "zebra"
+    assert hits[2].text == "Äpple"
+}
+
+priv fn gwords() -> Vec<str> {
+    let xs = Vec.with_capacity(3u64)
+    xs.push("zebra")
+    xs.push("apple")
+    xs.push("Äpple")
+    xs
+}
+
+test "sort_localized orders strings per locale" {
+    let sv = sort_localized("sv-SE", gwords())?
+    assert sv[0] == "apple"
+    assert sv[1] == "zebra"
+    assert sv[2] == "Äpple"
+    let en = sort_localized("en-US", gwords())?
+    assert en[0] == "apple"
+    assert en[1] == "Äpple"
+    assert en[2] == "zebra"
+}

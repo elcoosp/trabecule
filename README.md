@@ -6,9 +6,9 @@
   </p>
   <p>
     <a href="https://github.com/elcoosp/trabecule/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/elcoosp/trabecule/ci.yml?style=flat-square&label=ci" alt="CI status"/></a>
-    <a href="https://github.com/elcoosp/trabecule/releases/tag/v0.7.1"><img src="https://img.shields.io/badge/version-0.7.1-blue?style=flat-square" alt="Version 0.7.1"/></a>
+    <a href="https://github.com/elcoosp/trabecule/releases/tag/v0.7.2"><img src="https://img.shields.io/badge/version-0.7.2-blue?style=flat-square" alt="Version 0.7.2"/></a>
     <a href="https://github.com/elcoosp/trabecule/blob/main/package.blood"><img src="https://img.shields.io/badge/blood-0.0.25-7c3aed?style=flat-square" alt="Blood 0.0.25"/></a>
-    <a href="https://github.com/elcoosp/trabecule/blob/main/docs/STATUS.md"><img src="https://img.shields.io/badge/tests-149%20passing-brightgreen?style=flat-square" alt="149 tests passing"/></a>
+    <a href="https://github.com/elcoosp/trabecule/blob/main/docs/STATUS.md"><img src="https://img.shields.io/badge/tests-151%20passing-brightgreen?style=flat-square" alt="151 tests passing"/></a>
     <a href="https://github.com/elcoosp/trabecule/blob/main/docs/CLAIMS.md"><img src="https://img.shields.io/badge/unsafe-0-brightgreen?style=flat-square" alt="Zero unsafe"/></a>
     <a href="https://github.com/elcoosp/trabecule/blob/main/LICENSE-APACHE"><img src="https://img.shields.io/github/license/elcoosp/trabecule?style=flat-square" alt="License"/></a>
   </p>
@@ -157,6 +157,10 @@ let idx = trabecule.index_texts([1u64, 2u64], ["nearest neighbour graph", "crdt 
 let hits = trabecule.search_texts(mut idx, "crdt merge", 2u64, 32u64)?
 ```
 
+`glotte` (pinned `v0.2.1`) provides locale collation: `TextIndex` breaks equal-score search
+ties by CLDR collation for its locale, and `sort_localized(locale, words)` sorts strings with
+the same collator (`tests/glotte_tests.blood`: Swedish `ä` after `z`, English `Ä` with `A`).
+
 `HnswError` derives the shared `thrombin` adapter (pinned at `e6aa580`) so callers can erase it
 into `thrombin.Report.from<HnswError>(err)` and render it with the standard handlers;
 `tests/thrombin_tests.blood` covers both Compact and Json rendering.
@@ -164,7 +168,7 @@ into `thrombin.Report.from<HnswError>(err)` and render it with the standard hand
 ### Datasets and benchmarks
 
 ```sh
-blood test                              # 149 tests
+blood test                              # 151 tests
 blood run main                          # bench/run.blood: writes bench/ledger.jsonl
 TRABECULE_SIFT_DIR=/tmp/siftsmall blood test bench/sift_tests.blood -k sift --show-output
 ```
@@ -255,9 +259,9 @@ Choose hnswlib or usearch if throughput is the only axis today. Choose trabecule
 ## Status
 
 > [!IMPORTANT]
-> Pre-alpha (`0.7.1`). The API has not stabilised before 1.0; no back-compat layers are kept. Not production-ready.
+> Pre-alpha (`0.7.2`). The API has not stabilised before 1.0; no back-compat layers are kept. Not production-ready.
 
-- Tests: 149 passing (`blood test`), `blood check` clean, `blood lint .` 0 findings.
+- Tests: 151 passing (`blood test`), `blood check` clean, `blood lint .` 0 findings.
 - Measured on macOS arm64 (Mac mini) with Blood 0.0.23 and re-verified on 0.0.25. CI runs on macOS 15 and Ubuntu 24.04 (`.github/workflows/ci.yml`); the latest `main` run is green on both legs, and `tests/goldens_tests.blood` produces identical digests on Linux x86_64 under Docker ([bench/ci.md](bench/ci.md), [goldens/README.md](goldens/README.md)).
 - Not measured yet: full SIFT1M (prefixes are), QPS parity with C++ single-thread libraries (about 7x away), and parallel build inside a single index (sharding is measured instead). Each is listed as open in [CLAIMS.md](docs/CLAIMS.md), never claimed.
 - `pkg/verify` proofs cover the 3-node link-rule model; full-size graphs are gated by `Hnsw.validate()` plus recall measurements.

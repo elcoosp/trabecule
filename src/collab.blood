@@ -44,3 +44,79 @@ pub fn search_texts(mut idx: Hnsw, query: str, k: u64, ef: u64) -> Vec<Hit> fail
     let v = embed_text(query, idx.dim())
     idx.search(v.view_of(), k, ef)?
 }
+
+/// A text search hit carrying its document string.
+pub struct TextHit {
+    pub id: u64
+    pub score: f32
+    pub text: str
+}
+
+/// Text index whose equal-score ties are broken by glotte CLDR collation for a locale.
+pub struct TextIndex {
+    priv index: Hnsw
+    priv texts: Vec<str>
+    priv collator: glotte.collate.Collator
+}
+
+/// Creates a cosine text index bound to `locale_tag` (`"sv-SE"`, `"en-US"`, ...).
+pub fn TextIndex.new(locale_tag: str, dim: u64) -> TextIndex fails { HnswError, glotte.locale.Error } {
+    let loc = glotte.locale.parse(locale_tag)?
+    let coll = glotte.collate.for_locale(loc)
+    let idx = Hnsw.new(Config { dim: dim, metric: .Cosine, m: 16u64, ef_construction: 100u64, seed: 0u64 })?
+    TextIndex { index: idx, texts: Vec.new(), collator: coll }
+}
+
+/// Appends `text` and returns its row id.
+pub fn TextIndex.add(mut t: TextIndex, text: str) -> u64 fails { HnswError } {
+    let id = t.texts.len()
+    let v = embed_text(text, t.index.dim())
+    t.index.insert(id, v.view_of())?
+    t.texts.push(text.clone())
+    id
+}
+
+priv fn TextIndex.score_of(t: TextIndex, hits: [Hit], id: u64) -> f32 {
+    for h in hits { if h.id == id { return h.score } }
+    0.0f32
+}
+
+/// Queries the index and returns score-ordered hits with equal scores broken by locale collation.
+pub fn TextIndex.search(mut t: TextIndex, query: str, k: u64, ef: u64) -> Vec<TextHit> fails { HnswError } {
+    let v = embed_text(query, t.index.dim())
+    let hits = t.index.search(v.view_of(), k, ef)?
+    let ids = Vec.with_capacity(hits.len())
+    for h in hits { ids.push(h.id) }
+    for i in 1..ids.len() {
+        let cur = ids[i]
+        let j = i
+        while j > 0u64 {
+            let a = ids[j - 1u64]
+            let sa = t.score_of(hits.view_of(), a)
+            let sb = t.score_of(hits.view_of(), cur)
+            let swap = if sa > sb { true } else if sa < sb { false } else {
+                match glotte.collate.compare(t.collator, t.texts[a], t.texts[cur]) {
+                    .Greater => true,
+                    _ => false,
+                }
+            }
+            if !swap { break }
+            ids[j] = a
+            ids[j - 1u64] = cur
+            j -= 1u64
+        }
+    }
+    let out = Vec.with_capacity(ids.len())
+    for id in ids {
+        out.push(TextHit { id: id, score: t.score_of(hits.view_of(), id), text: t.texts[id].clone() })
+    }
+    out
+}
+
+/// Sorts strings by the CLDR collation for `locale_tag` (glotte).
+pub fn sort_localized(locale_tag: str, move xs: Vec<str>) -> Vec<str> fails { glotte.locale.Error } {
+    let loc = glotte.locale.parse(locale_tag)?
+    let coll = glotte.collate.for_locale(loc)
+    glotte.collate.sort(coll, mut xs)
+    xs
+}
