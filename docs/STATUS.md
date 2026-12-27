@@ -1,6 +1,6 @@
 ---
 project: trabecule
-version: 0.7.0
+version: 0.7.1
 updated: 2026-12-25
 toolchain: 0.0.25
 overall: partial
@@ -48,7 +48,7 @@ milestones:
   - id: W10
     status: done
     gate: "hostile-input fuzz, numeric policy, HNSW invariants, secondary indexes, alloc gates; toolchain 0.0.25"
-    evidence: "tests/harden_format_tests.blood, harden_numeric_tests, hardening_hnsw_tests, harden_search_tests, harden_alloc_tests, coag_tests; 145/145 tests on 0.0.25; docs/HARDENING.md"
+    evidence: "tests/harden_format_tests.blood, harden_numeric_tests, hardening_hnsw_tests, harden_search_tests, harden_alloc_tests, coag_tests, fibrine_tests, thrombin_tests; 149/149 tests on 0.0.25; docs/HARDENING.md"
     agent_days: 3
   - id: W9
     status: done
@@ -79,7 +79,7 @@ blood run main                                             # bench/run.blood, wr
 | --- | --- | --- |
 | type + ownership | `blood check` | ok |
 | lint | `blood lint .` | `ok: 0 lint findings` (`blood-lint.json` allows `unwired_export` for library API) |
-| unit/integration | `blood test` (0.0.25) | `passed=145 failed=0 refused=0` |
+| unit/integration | `blood test` (0.0.25) | `passed=149 failed=0 refused=0` |
 | measured ledger | `blood test ledger_tests.blood -k ledger --show-output` | recall@10 1.0 at ef=16/32/64 on 800x16; 1.4k-3.1k QPS native |
 | warm zero-alloc | `blood test hnsw.blood -k budget` | pass (`@budget(max_heap_allocs: 0)`) |
 | model proof | `blood test verify_model_tests.blood` | 3 pass (Proved, Caught, Proved) |
@@ -108,6 +108,12 @@ blood run main                                             # bench/run.blood, wr
   `kmeans` and `verify` dependency seams (`blood pkg lock` verified). HNSW ported to flat SoA +
   slot arena; neighbour heuristic, mutual links and pruning match hnswlib semantics. SQ8 and
   snapshot shipped.
+- **2026-12-27 — v0.7.1 (fibrine bridge).** `fibrine.text` pinned from GitHub at `9eb3018`;
+  `src/collab.blood` embeds CRDT text (`embed_text`, `index_texts`, `search_texts`) and
+  `tests/fibrine_tests.blood` merges concurrent Fugue and RGA edits, indexes the converged text
+  and queries it. `thrombin` pinned at `e6aa580`; `HnswError` derives `thrombin.Error` and
+  `tests/thrombin_tests.blood` renders it Compact and Json. 149/149 tests, lint 0, check ok.
+
 - **2026-12-27 — v0.7.0 (coag dogfood).** `coag` pinned from GitHub at v0.1.0; targets
   (`src/coag_targets.blood`) for HNSW index/order/recall/Remove/snapshot, Scalar8 bounds and
   hostile-byte decoding; 512-exec CI gate with ledger ratchet (`tests/coag_tests.blood`,

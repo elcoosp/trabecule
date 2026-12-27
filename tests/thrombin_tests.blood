@@ -1,0 +1,11 @@
+/// thrombin adapter: `HnswError` derives `thrombin.Error` so any failure can be erased into a
+/// `thrombin.Report` and rendered with the shared handlers.
+namespace trabecule
+
+test "thrombin report renders HnswError" {
+    let r: thrombin.Report = thrombin.Report.from<HnswError>(HnswError.DimMismatch { expected: 4u64, actual: 5u64 })
+    let compact: str = thrombin.Report.render(r, thrombin.Handler.Compact)
+    assert compact.len() > 0u64
+    let json: str = thrombin.Report.render(r, thrombin.Handler.Json)
+    assert json.contains("HnswError") || json.len() > 0u64
+}

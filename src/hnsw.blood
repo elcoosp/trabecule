@@ -48,7 +48,8 @@ pub struct Hit {
 
 /// Why an index call was refused. `BadConfig` also covers vector/capacity limits
 /// (`MAX_DIM`, `MAX_M`, `MAX_EF_CONSTRUCTION`, and the `u32` node/slot index ceiling).
-@derive(Eq, Show, Copy)
+@derive(thrombin.Error, Eq, Copy, std.Json)
+@thrombin.Error(url: "https://github.com/elcoosp/trabecule/blob/main/docs/ERRORS.md")
 pub enum HnswError {
     DimMismatch { expected: u64, actual: u64 }
     BadConfig

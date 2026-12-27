@@ -85,6 +85,23 @@ Lock {
       deps: ["verify"]
     }
     LockedDep {
+      name: "fibrine.core"
+      url: "https://github.com/elcoosp/fibrine.git"
+      version: "0.1.0"
+      commit: "9eb301877375bc51ee38c058022b820da106318a"
+      hash: "blake3:6d26f341c74c63785a6a281874a91fd60558a1240605bb7b1ce72872413eec9d"
+      path: "fibrine.core"
+    }
+    LockedDep {
+      name: "fibrine.text"
+      url: "https://github.com/elcoosp/fibrine.git"
+      version: "0.1.0"
+      commit: "9eb301877375bc51ee38c058022b820da106318a"
+      hash: "blake3:5c97f221e3829a7a8855451593f1a5c0be27e960d107e3e0fe790b530b06e306"
+      path: "fibrine.text"
+      deps: ["fibrine.core"]
+    }
+    LockedDep {
       name: "gguf"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
@@ -110,6 +127,14 @@ Lock {
       commit: "427981f4d5a53da52eaa1f70b75170bd23c2de46"
       hash: "blake3:79cb88ada72e2ffde86299d31e0032bc46e311606896ccd0c2c3219f1994b419"
       path: "pkg/lz4"
+    }
+    LockedDep {
+      name: "thrombin"
+      url: "https://github.com/elcoosp/thrombin.git"
+      version: "0.1.0"
+      commit: "e6aa58084276946a64e0f32dcc9aa3e4a2437c47"
+      hash: "blake3:463c18566c97184cdee7004a9b6bb3eda1f8f9e3273e00ca9f81319c82b5df89"
+      path: "thrombin"
     }
     LockedDep {
       name: "verify"

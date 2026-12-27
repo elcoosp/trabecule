@@ -1,0 +1,50 @@
+/// trabecule x fibrine: merge Fugue and RGA replicas, index the converged text with trabecule,
+/// and query it through the hashed text embedding.
+namespace trabecule
+
+test "fibrine fugue merge then trabecule text search" {
+    let a = fibrine.text.FugueReplica.new(1u32)
+    let b = fibrine.text.FugueReplica.new(2u32)
+    let oa = fibrine.text.FugueReplica.insert(mut a, 0u64, "vector search index")
+    let ob = fibrine.text.FugueReplica.insert(mut b, 0u64, "collaborative text merge")
+    fibrine.text.FugueReplica.apply(mut a, ob)
+    fibrine.text.FugueReplica.apply(mut b, oa)
+    let ta = fibrine.text.FugueReplica.text(a)
+    let tb = fibrine.text.FugueReplica.text(b)
+    assert ta == tb
+    assert ta.contains("vector search") && ta.contains("collaborative text merge")
+    let texts: [str; 3] = [ta, "index graph for nearest neighbours", "crdt merge laws"]
+    let ids: [u64; 3] = [10u64, 20u64, 30u64]
+    let idx = index_texts(ids, texts, TEXT_DIM)?
+    let hits = search_texts(mut idx, "vector search", 2u64, 32u64)?
+    assert hits.len() >= 1u64
+    assert hits[0].id == 10u64
+}
+
+test "fibrine rga merge then trabecule text search" {
+    let a = fibrine.text.TextReplica.new(3u32)
+    let b = fibrine.text.TextReplica.new(4u32)
+    let oa = fibrine.text.TextReplica.insert(mut a, 0u64, "collaborative document text")
+    let ob = fibrine.text.TextReplica.insert(mut b, 0u64, "crdt merge laws")
+    fibrine.text.TextReplica.apply(mut a, ob)
+    fibrine.text.TextReplica.apply(mut b, oa)
+    let ta = fibrine.text.TextReplica.text(a)
+    let tb = fibrine.text.TextReplica.text(b)
+    assert ta == tb
+    let texts: [str; 2] = ["nearest neighbour graph", ta]
+    let ids: [u64; 2] = [1u64, 2u64]
+    let idx = index_texts(ids, texts, TEXT_DIM)?
+    let hits = search_texts(mut idx, "crdt merge", 2u64, 32u64)?
+    assert hits.len() >= 1u64
+    assert hits[0].id == 2u64
+}
+
+test "embed_text is deterministic and unit-norm" {
+    let a = embed_text("the quick brown fox", TEXT_DIM)
+    let b = embed_text("the quick brown fox", TEXT_DIM)
+    assert a.len() == TEXT_DIM
+    for i in 0..TEXT_DIM { assert a[i] == b[i] }
+    let n: f32 = 0.0f32
+    for x in a { n += x * x }
+    assert n > 0.99f32 && n < 1.01f32
+}

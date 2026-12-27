@@ -1,0 +1,46 @@
+/// trabecule x fibrine: index collaborative text (any `str` produced by a CRDT replica) as a
+/// hashed character/trigram vector and query it through `Hnsw` (cosine distance).
+namespace trabecule
+
+/// Default embedding width for collaborative text documents.
+pub const TEXT_DIM: u64 = 32u64;
+
+/// Deterministic bag-of-characters + adjacent-pair hash embedding, L2-normalised.
+pub fn embed_text(text: str, dim: u64) -> Vec<f32> {
+    let v = Vec.filled(dim, 0.0f32)
+    if dim == 0u64 { return v }
+    let bytes = std.bytes.of_str(text)
+    let b = bytes.view_of()
+    for i in 0..b.len() {
+        let c = (b[i].to_u64() + 1u64) * 2654435761u64
+        v[c % dim] += 1.0f32
+        if i + 1u64 < b.len() {
+            let pair = b[i].to_u64() * 131u64 + b[i + 1u64].to_u64() + 1u64
+            v[(pair * 2654435761u64) % dim] += 0.5f32
+        }
+    }
+    let n: f32 = 0.0f32
+    for x in v { n += x * x }
+    if n > 0.0f32 {
+        let inv = 1.0f32 / std.f32.sqrt(n)
+        for i in 0..dim { v[i] = v[i] * inv }
+    }
+    v
+}
+
+/// Builds a cosine `Hnsw` over `texts` with caller `ids` (`ids.len() == texts.len()`).
+pub fn index_texts(ids: [u64], texts: [str], dim: u64) -> Hnsw fails { HnswError } {
+    if ids.len() != texts.len() || dim == 0u64 { fail HnswError.BadConfig }
+    let idx = Hnsw.new(Config { dim: dim, metric: .Cosine, m: 16u64, ef_construction: 100u64, seed: 0u64 })?
+    for i in 0..ids.len() {
+        let v = embed_text(texts[i], dim)
+        idx.insert(ids[i], v.view_of())?
+    }
+    idx
+}
+
+/// Queries the text index with a raw `query` string; `k` hits returned using beam `ef`.
+pub fn search_texts(mut idx: Hnsw, query: str, k: u64, ef: u64) -> Vec<Hit> fails { HnswError } {
+    let v = embed_text(query, idx.dim())
+    idx.search(v.view_of(), k, ef)?
+}

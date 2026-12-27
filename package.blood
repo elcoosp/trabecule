@@ -3,7 +3,7 @@
 /// `pkg/verify`, vectors and links live in flat SoA buffers (no GC, zero `unsafe`).
 Package {
     name: "trabecule"
-    version: "0.7.0"
+    version: "0.7.1"
     toolchain: "0.0.25"
     deps: [
         Dep { name: "blas", source: .Blood }
@@ -17,6 +17,8 @@ Package {
         Dep { name: "coag.gram", source: .Git { url: "https://github.com/elcoosp/coag.git", rev: "e28edde633ad3c5d0a9d3be6935238d61d4732cf", path: "gram" }, caps: [.Fs, .Clock, .Env, .Scheduler] }
         Dep { name: "coag.report", source: .Git { url: "https://github.com/elcoosp/coag.git", rev: "e28edde633ad3c5d0a9d3be6935238d61d4732cf", path: "report" }, caps: [.Fs] }
         Dep { name: "coag.sched", source: .Git { url: "https://github.com/elcoosp/coag.git", rev: "e28edde633ad3c5d0a9d3be6935238d61d4732cf", path: "sched" } }
+        Dep { name: "fibrine.text", source: .Git { url: "https://github.com/elcoosp/fibrine.git", rev: "9eb301877375bc51ee38c058022b820da106318a", path: "fibrine.text" } }
+        Dep { name: "thrombin", source: .Git { url: "https://github.com/elcoosp/thrombin.git", rev: "e6aa58084276946a64e0f32dcc9aa3e4a2437c47", path: "thrombin" } }
     ]
     test_deps: [
         Dep { name: "verify", source: .Blood }
