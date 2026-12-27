@@ -6,9 +6,9 @@
   </p>
   <p>
     <a href="https://github.com/elcoosp/trabecule/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/elcoosp/trabecule/ci.yml?style=flat-square&label=ci" alt="CI status"/></a>
-    <a href="https://github.com/elcoosp/trabecule/releases/tag/v0.6.1"><img src="https://img.shields.io/badge/version-0.6.1-blue?style=flat-square" alt="Version 0.6.1"/></a>
+    <a href="https://github.com/elcoosp/trabecule/releases/tag/v0.7.0"><img src="https://img.shields.io/badge/version-0.7.0-blue?style=flat-square" alt="Version 0.7.0"/></a>
     <a href="https://github.com/elcoosp/trabecule/blob/main/package.blood"><img src="https://img.shields.io/badge/blood-0.0.25-7c3aed?style=flat-square" alt="Blood 0.0.25"/></a>
-    <a href="https://github.com/elcoosp/trabecule/blob/main/docs/STATUS.md"><img src="https://img.shields.io/badge/tests-141%20passing-brightgreen?style=flat-square" alt="141 tests passing"/></a>
+    <a href="https://github.com/elcoosp/trabecule/blob/main/docs/STATUS.md"><img src="https://img.shields.io/badge/tests-145%20passing-brightgreen?style=flat-square" alt="145 tests passing"/></a>
     <a href="https://github.com/elcoosp/trabecule/blob/main/docs/CLAIMS.md"><img src="https://img.shields.io/badge/unsafe-0-brightgreen?style=flat-square" alt="Zero unsafe"/></a>
     <a href="https://github.com/elcoosp/trabecule/blob/main/LICENSE-APACHE"><img src="https://img.shields.io/github/license/elcoosp/trabecule?style=flat-square" alt="License"/></a>
   </p>
@@ -146,7 +146,7 @@ let back = trabecule.Hnsw.from_bytes(snap.view_of())?
 ### Datasets and benchmarks
 
 ```sh
-blood test                              # 141 tests
+blood test                              # 145 tests
 blood run main                          # bench/run.blood: writes bench/ledger.jsonl
 TRABECULE_SIFT_DIR=/tmp/siftsmall blood test bench/sift_tests.blood -k sift --show-output
 ```
@@ -180,6 +180,42 @@ Differential at recall@10 ~0.99 on 2,000 x 32 vectors, 100 queries, single threa
 
 The `.Simd` kernel is 2.3x to 6.5x faster than the `.Blas` kernel at equal recall and builds 3.3x faster ([bench/qps.md](bench/qps.md)); a second round of search-loop work added another 1.20x-1.28x ([bench/qps.md](bench/qps.md) Round 2), and `Hnsw.search_batch` spreads queries over `std.tasks.Tasks` (29,249 QPS at ef 40 on 10 workers, byte-identical results). The earlier scalar `blas.Ref` tables are kept in [bench/differential.md](bench/differential.md). The remaining single-thread gap to the C++ libraries is about 7x; the measurement host was shared, so absolute QPS are order-of-magnitude. The insert path was tightened separately: 54.3k -> 895 allocations and 8.3 MiB -> 915 KiB of heap for the same byte-identical graph ([bench/perf.md](bench/perf.md)).
 
+## Fuzzing
+
+`trabecule` dogfoods [`coag`](https://github.com/elcoosp/coag), pinned in `package.blood` / `package.lock`
+at tag `v0.1.0` (`e28edde`). The targets live in `src/coag_targets.blood`:
+
+- `HnswIndexTarget` — random metric/kernel/`m`/`ef_construction`/`k`/`ef`, insertion order (forward or
+  reversed), byte-range ids, `Remove`, and snapshot round-trip; asserts graph invariants, hit ordering,
+  id stability, exact top-k when `ef >= n`, and identical search results after `to_bytes` / `from_bytes`.
+- `Scalar8Target` — random matrix with scale sweeps: fit, encode, `Option` accessor bounds, distance
+  finiteness/non-negativity, out-of-range row/query-shape refusals.
+- `DecodeTarget` — arbitrary tape bytes through `Hnsw.from_bytes`, `read_fvecs`, `read_ivecs_table`,
+  `gguf_matrix` and `arrow_vectors`; typed error or a self-consistent decoded value, never a trap.
+
+The CI gate runs three 512-execution campaigns (4 workers) and a `coag.report.ratchet` against the
+committed ledgers `ledger/trabecule-{hnsw,scalar8,decode}.jsonl`:
+
+```sh
+blood test tests/coag_tests.blood -k coag
+```
+
+Longer campaigns are env-driven (not part of `blood test`):
+
+```sh
+TRABECULE_COAG_TARGET=hnsw TRABECULE_COAG_SEED=42 TRABECULE_COAG_EXECS=20000 \
+TRABECULE_COAG_WORKERS=4 blood test bench/coag_long_tests.blood -k 'coag long' --show-output
+```
+
+Coverage is the `(edges, edge_buckets)` pair in the ledger, ratcheted with `coag.report.ratchet`
+(zero-regression gate). PQ/IVF *fit* paths need `std.tasks.Tasks`; `Target::run` is strictly pure
+in coag v0.1.0 so those paths cannot be campaign targets yet (finding reported to coag); they stay
+covered by `tests/pq_tests.blood` and `tests/ivf_tests.blood`.
+
+Findings from the campaigns (details in `docs/HARDENING.md`): the snapshot now persists `Config.kernel`
+(reserved header byte, `StoreError.BadKernel`), and HNSW layer-0 reachability is guaranteed by
+protected parent edges with reparenting when a prune overflows the degree cap.
+
 ## Compared to alternatives
 
 | | trabecule | hnswlib | usearch |
@@ -197,9 +233,9 @@ Choose hnswlib or usearch if throughput is the only axis today. Choose trabecule
 ## Status
 
 > [!IMPORTANT]
-> Pre-alpha (`0.6.1`). The API has not stabilised before 1.0; no back-compat layers are kept. Not production-ready.
+> Pre-alpha (`0.7.0`). The API has not stabilised before 1.0; no back-compat layers are kept. Not production-ready.
 
-- Tests: 141 passing (`blood test`), `blood check` clean, `blood lint .` 0 findings.
+- Tests: 145 passing (`blood test`), `blood check` clean, `blood lint .` 0 findings.
 - Measured on macOS arm64 (Mac mini) with Blood 0.0.23 and re-verified on 0.0.25. CI runs on macOS 15 and Ubuntu 24.04 (`.github/workflows/ci.yml`); the latest `main` run is green on both legs, and `tests/goldens_tests.blood` produces identical digests on Linux x86_64 under Docker ([bench/ci.md](bench/ci.md), [goldens/README.md](goldens/README.md)).
 - Not measured yet: full SIFT1M (prefixes are), QPS parity with C++ single-thread libraries (about 7x away), and parallel build inside a single index (sharding is measured instead). Each is listed as open in [CLAIMS.md](docs/CLAIMS.md), never claimed.
 - `pkg/verify` proofs cover the 3-node link-rule model; full-size graphs are gated by `Hnsw.validate()` plus recall measurements.

@@ -280,6 +280,35 @@ priv fn link_remove0(mut h: Hnsw, node: u32, nb: u32) -> bool {
     false
 }
 
+/// Ensures the layer-0 link `parent -> child` exists (evicting a non-child neighbour when
+/// `parent` is at its degree cap) and records `parent` as the child's protected parent.
+priv fn adopt_child(mut h: Hnsw, parent: u32, child: u32) -> bool {
+    if child == parent { return false }
+    if link_has(h, parent, 0u64, child) {
+        h.parent0[child.to_u64()] = parent
+        return true
+    }
+    if h.degree(parent, 0u64) >= h.max_m0 {
+        let drop: u32 = NONE
+        let s = h.head0[parent.to_u64()]
+        while s != NONE {
+            let y = h.slot_to[s.to_u64()]
+            if drop == NONE && h.parent0[y.to_u64()] != parent && y != child { drop = y }
+            s = h.slot_next[s.to_u64()]
+        }
+        if drop == NONE { return false }
+        let _ = link_remove0(mut h, parent, drop)
+    }
+    link_push(mut h, parent, 0u64, child) catch {
+        _ => {
+            let _ = dbg("adopt_child: link_push failed")
+            return false
+        },
+    }
+    h.parent0[child.to_u64()] = parent
+    true
+}
+
 /// Empties `node`'s list at `layer`, recycling the old slots.
 priv fn link_clear(mut h: Hnsw, node: u32, layer: u64) {
     let s = h.head(node, layer)
@@ -721,22 +750,20 @@ pub fn Hnsw.insert(mut h: Hnsw, id: u64, v: [f32]) -> u64 fails { HnswError } {
                                             }
                                             if vi < cap {
                                                 h.kept[vi] = x
-                                            } else if n != x && !link_has(h, n, 0u64, x) {
-                                                if h.degree(n, 0u64) >= cap {
-                                                    let drop: u32 = NONE
-                                                    let s = h.head0[n.to_u64()]
-                                                    while s != NONE {
-                                                        let y = h.slot_to[s.to_u64()]
-                                                        if drop == NONE && h.parent0[y.to_u64()] != n && y != x { drop = y }
-                                                        s = h.slot_next[s.to_u64()]
-                                                    }
-                                                    if drop != NONE {
-                                                        let _ = link_remove0(mut h, n, drop)
+                                            } else if n != x {
+                                                let _ = adopt_child(mut h, n, x)
+                                            } else {
+                                                let move_y: u32 = NONE
+                                                let move_j: u64 = 0u64
+                                                for j in 0..h.kept.len() {
+                                                    let y = h.kept[j]
+                                                    if move_y == NONE && y != x && h.parent0[y.to_u64()] == nb {
+                                                        move_y = y
+                                                        move_j = j
                                                     }
                                                 }
-                                                if h.degree(n, 0u64) < cap {
-                                                    link_push(mut h, n, 0u64, x)?
-                                                    h.parent0[x.to_u64()] = n
+                                                if move_y != NONE && adopt_child(mut h, n, move_y) {
+                                                    h.kept[move_j] = x
                                                 }
                                             }
                                         }

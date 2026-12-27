@@ -1,6 +1,6 @@
 ---
 project: trabecule
-version: 0.6.1
+version: 0.7.0
 updated: 2026-12-25
 toolchain: 0.0.25
 overall: partial
@@ -48,7 +48,7 @@ milestones:
   - id: W10
     status: done
     gate: "hostile-input fuzz, numeric policy, HNSW invariants, secondary indexes, alloc gates; toolchain 0.0.25"
-    evidence: "tests/harden_format_tests.blood, harden_numeric_tests, hardening_hnsw_tests, harden_search_tests, harden_alloc_tests; 141/141 tests on 0.0.25; docs/HARDENING.md"
+    evidence: "tests/harden_format_tests.blood, harden_numeric_tests, hardening_hnsw_tests, harden_search_tests, harden_alloc_tests, coag_tests; 145/145 tests on 0.0.25; docs/HARDENING.md"
     agent_days: 3
   - id: W9
     status: done
@@ -79,7 +79,7 @@ blood run main                                             # bench/run.blood, wr
 | --- | --- | --- |
 | type + ownership | `blood check` | ok |
 | lint | `blood lint .` | `ok: 0 lint findings` (`blood-lint.json` allows `unwired_export` for library API) |
-| unit/integration | `blood test` (0.0.25) | `passed=141 failed=0 refused=0` |
+| unit/integration | `blood test` (0.0.25) | `passed=145 failed=0 refused=0` |
 | measured ledger | `blood test ledger_tests.blood -k ledger --show-output` | recall@10 1.0 at ef=16/32/64 on 800x16; 1.4k-3.1k QPS native |
 | warm zero-alloc | `blood test hnsw.blood -k budget` | pass (`@budget(max_heap_allocs: 0)`) |
 | model proof | `blood test verify_model_tests.blood` | 3 pass (Proved, Caught, Proved) |
@@ -108,6 +108,13 @@ blood run main                                             # bench/run.blood, wr
   `kmeans` and `verify` dependency seams (`blood pkg lock` verified). HNSW ported to flat SoA +
   slot arena; neighbour heuristic, mutual links and pruning match hnswlib semantics. SQ8 and
   snapshot shipped.
+- **2026-12-27 — v0.7.0 (coag dogfood).** `coag` pinned from GitHub at v0.1.0; targets
+  (`src/coag_targets.blood`) for HNSW index/order/recall/Remove/snapshot, Scalar8 bounds and
+  hostile-byte decoding; 512-exec CI gate with ledger ratchet (`tests/coag_tests.blood`,
+  `ledger/trabecule-*.jsonl`); env-driven long campaign runner (`bench/coag_long_tests.blood`).
+  Found and fixed: snapshot kernel loss (reserved header byte 7, `BadKernel`) and layer-0
+  reachability at m=2 (protected `parent0` edges + reparenting). 145/145 tests, lint 0, check ok.
+
 - **2026-12-27 — v0.6.1 (residuals closed).** Accessors return `Option` instead of trapping
   (`Scalar8.code`, `Pq.code`/`codebook`, `Ivf.row`/`centroid`, `IvfPq.centroid`/`code`/
   `assigned`, `Opq.code`); `fits_u32_index` predicate + boundary test for the node/slot

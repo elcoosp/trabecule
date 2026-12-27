@@ -95,3 +95,33 @@ clean on Blood 0.0.25. Nothing here is claimed beyond what its test proves.
   2000-buffer fuzz loop still passes, so any random byte string returns `Ok` or a
   `LoaderError`. A trap internal to `pkg/gguf` / `pkg/arrow` cannot be caught in Blood (no
   trap handler); the fixtures cover every header field this loader reads.
+
+## coag dogfood campaigns (v0.7.0)
+
+`src/coag_targets.blood` defines three pure `coag.campaign.Target`s (`HnswIndexTarget`,
+`Scalar8Target`, `DecodeTarget`); `tests/coag_tests.blood` runs three 512-exec campaigns plus a
+`coag.report.ratchet` against `ledger/trabecule-{hnsw,scalar8,decode}.jsonl`;
+`bench/coag_long_tests.blood` runs env-driven long campaigns. `coag` is pinned from GitHub at
+tag `v0.1.0` (`e28edde`), with capabilities declared per subpackage dependency. Findings:
+
+- **Snapshot lost `Config.kernel`.** Rebuilding a `.Blas` index from bytes produced a `.Simd`
+  index, so the same query returned scores differing by 1 ULP (found by `HnswIndexTarget`,
+  token `bt1_14_trabecule-hnsw_...`). Fixed by writing the kernel code in the reserved header
+  byte 7 (`0 = Simd`, `1 = Blas`, `StoreError.BadKernel` for anything else); v1 snapshots
+  written by earlier releases carry `0` there and decode as `.Simd`, unchanged.
+- **Layer-0 reachability broke at `m = 2`.** `validate().unreachable` became 1–2 for small
+  `ef_construction` (1–22) and reversed insertion order: (a) pruning skipped the current entry
+  from the `in0 <= 1` protection, so once a new higher-level node became entry the old entry had
+  no incoming edge; (b) a node with more protected children than the degree cap lost one when
+  the prune kept list was full and the new node was also at cap. Fixed with a protected
+  `parent0` spanning edge per node (entry changes and insertions both record it), the guard
+  protecting `parent0[x] == nb` in addition to `in0 <= 1`, and reparenting to the new node (with
+  a non-child eviction via `link_remove0`) when the kept list has no evictable neighbour.
+- **coag packaging / ergonomics findings** (reported): the v0.1.0 `caps: []` subpackage
+  manifests blocked external consumers until elcoosp/coag#2 and #3 (fixed at tag `v0.1.0`), and
+  `Target::run` is strictly pure in v0.1.0, so capability-bearing APIs (`Pq.fit_seeded`,
+  `Ivf.build`) cannot run inside a target yet; PQ/IVF stay covered by their normal tests.
+
+Campaign gate evidence: three 512-exec campaigns on 4 workers, 0 failures, edges/buckets
+`hnsw 8/3`, `scalar8 3/3`, `decode 6/2`, ratchet `Pass` against the committed ledgers.
+Long-campaign numbers from the swarm are recorded in `docs/STATUS.md`.
