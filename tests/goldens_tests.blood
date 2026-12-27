@@ -96,19 +96,24 @@ test "golden Scalar8 and Pq codes are pinned" {
     let want5: [i8; 8] = [8i8, 26i8, -31i8, -52i8, 42i8, 59i8, -100i8, 127i8]
     let want15: [i8; 8] = [-16i8, 3i8, -56i8, 127i8, -125i8, -36i8, -23i8, 33i8]
     for d in 0..8u64 {
-        if q.code(0u64, d) != want0[d] {
-            let _ = dbg("Scalar8 row 0 col ${d}: got ${q.code(0u64, d)} want ${want0[d]}")
+        let c0 = q.code(0u64, d) ?? -128i8
+        if c0 != want0[d] {
+            let _ = dbg("Scalar8 row 0 col ${d}: got ${c0} want ${want0[d]}")
         }
-        assert q.code(0u64, d) == want0[d]
-        if q.code(5u64, d) != want5[d] {
-            let _ = dbg("Scalar8 row 5 col ${d}: got ${q.code(5u64, d)} want ${want5[d]}")
+        assert c0 == want0[d]
+        let c5 = q.code(5u64, d) ?? -128i8
+        if c5 != want5[d] {
+            let _ = dbg("Scalar8 row 5 col ${d}: got ${c5} want ${want5[d]}")
         }
-        assert q.code(5u64, d) == want5[d]
-        if q.code(15u64, d) != want15[d] {
-            let _ = dbg("Scalar8 row 15 col ${d}: got ${q.code(15u64, d)} want ${want15[d]}")
+        assert c5 == want5[d]
+        let c15 = q.code(15u64, d) ?? -128i8
+        if c15 != want15[d] {
+            let _ = dbg("Scalar8 row 15 col ${d}: got ${c15} want ${want15[d]}")
         }
-        assert q.code(15u64, d) == want15[d]
+        assert c15 == want15[d]
     }
+    assert q.code(16u64, 0u64).is_none()
+    assert q.code(0u64, 8u64).is_none()
     let _ = dbg("Scalar8 row0 col0 code=${std.text.show(q.code(0u64, 0u64))}")
 
     provide { std.tasks.PoolTasks } {
@@ -116,20 +121,30 @@ test "golden Scalar8 and Pq codes are pinned" {
         let want_s0: [u8; 16] = [0u8, 0u8, 0u8, 3u8, 1u8, 0u8, 3u8, 3u8, 0u8, 0u8, 0u8, 3u8, 2u8, 1u8, 3u8, 2u8]
         let want_s1: [u8; 16] = [0u8, 1u8, 3u8, 2u8, 3u8, 2u8, 0u8, 0u8, 2u8, 3u8, 1u8, 0u8, 0u8, 3u8, 2u8, 3u8]
         for r in 0..16u64 {
-            if pq.code(r, 0u64) != want_s0[r] || pq.code(r, 1u64) != want_s1[r] {
-                let _ = dbg("Pq row ${r}: got ${pq.code(r, 0u64)},${pq.code(r, 1u64)} want ${want_s0[r]},${want_s1[r]}")
+            let g0 = pq.code(r, 0u64) ?? 255u8
+            let g1 = pq.code(r, 1u64) ?? 255u8
+            if g0 != want_s0[r] || g1 != want_s1[r] {
+                let _ = dbg("Pq row ${r}: got ${g0},${g1} want ${want_s0[r]},${want_s1[r]}")
             }
-            assert pq.code(r, 0u64) == want_s0[r]
-            assert pq.code(r, 1u64) == want_s1[r]
+            assert g0 == want_s0[r]
+            assert g1 == want_s1[r]
         }
+        assert pq.code(16u64, 0u64).is_none()
+        assert pq.code(0u64, 2u64).is_none()
         let pq_digest = std.enc.hex_32(std.hash.blake3(pq.codes()))
         let _ = dbg("Pq codes digest=${pq_digest}")
 
         let want_cb0_c0: [str; 4] = ["41fe213f", "055aed3e", "493aa93e", "25023c3e"]
-        let cb = pq.codebook(0u64, 0u64)
-        for d in 0..4u64 {
-            check_hex("Pq codebook 0,0 [${d}]", f32_hex(cb[d]), want_cb0_c0[d])
+        let cbo = pq.codebook(0u64, 0u64)
+        if cbo is .Some(cb) {
+            for d in 0..4u64 {
+                check_hex("Pq codebook 0,0 [${d}]", f32_hex(cb[d]), want_cb0_c0[d])
+            }
+        } else {
+            assert false
         }
+        assert pq.codebook(2u64, 0u64).is_none()
+        assert pq.codebook(0u64, 4u64).is_none()
     }
 }
 

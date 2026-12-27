@@ -85,9 +85,10 @@ pub fn Scalar8.scales(q: Scalar8) -> [f32] {
     q.scales.view_of()
 }
 
-/// The stored code of row `i`, component `d`.
-pub fn Scalar8.code(q: Scalar8, i: u64, d: u64) -> i8 {
-    q.codes[i * q.dim + d]
+/// The stored code of row `i`, component `d`, or `None` when `i >= rows` or `d >= dim`.
+pub fn Scalar8.code(q: Scalar8, i: u64, d: u64) -> Option<i8> {
+    if i >= q.rows || d >= q.dim { return Option.None }
+    .Some(q.codes[i * q.dim + d])
 }
 
 /// Quantizes `v` into `out` (cleared first) with this codec's shared range table. Refuses a

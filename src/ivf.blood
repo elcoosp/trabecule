@@ -87,14 +87,18 @@ pub fn Ivf.nprobe(x: Ivf) -> u64 {
     x.nprobe
 }
 
-pub fn Ivf.row(x: Ivf, i: u64) -> [f32] from { x } {
+/// Row `i` (`dim` `f32`), or `None` when `i >= len`.
+pub fn Ivf.row(x: Ivf, i: u64) -> Option<[f32]> from { x } {
+    if i >= x.ids.len() { return Option.None }
     let base = i * x.dim
-    x.vectors.view_of()[base..base + x.dim]
+    .Some(x.vectors.view_of()[base..base + x.dim])
 }
 
-pub fn Ivf.centroid(x: Ivf, c: u64) -> [f32] from { x } {
+/// Centroid `c` (`dim` `f32`), or `None` when `c >= nlist`.
+pub fn Ivf.centroid(x: Ivf, c: u64) -> Option<[f32]> from { x } {
+    if c >= x.nlist { return Option.None }
     let base = c * x.dim
-    x.centroids.view_of()[base..base + x.dim]
+    .Some(x.centroids.view_of()[base..base + x.dim])
 }
 
 pub fn Ivf.list_len(x: Ivf, c: u64) -> u64 {

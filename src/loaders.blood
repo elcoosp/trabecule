@@ -75,6 +75,7 @@ pub fn arrow_vectors(bytes: [u8], column: str) -> Matrix fails { LoaderError } {
     let rows: u64 = 0u64
     let dim: u64 = 0u64
     for batch in batches {
+        if col_idx >= batch.num_columns() { fail LoaderError.BadArrow }
         let arr = batch.column(col_idx)
         if arr is .FixedSizeList(fl) {
             if fl.null_count() > 0u64 { fail LoaderError.NullValue }

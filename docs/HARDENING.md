@@ -1,7 +1,7 @@
 # HARDENING — bug hunt, security and allocation gates
 
 Round run on 2026-12-27 against the untrusted-input surfaces and boundary parameters. Every
-fix has a regression test; the full suite is 140 tests, `blood lint .` 0 findings, `blood check`
+fix has a regression test; the full suite is 141 tests, `blood lint .` 0 findings, `blood check`
 clean on Blood 0.0.25. Nothing here is claimed beyond what its test proves.
 
 ## Decoders vs hostile bytes (`src/store.blood`, `src/loaders.blood`, `src/datasets.blood`)
@@ -75,11 +75,23 @@ clean on Blood 0.0.25. Nothing here is claimed beyond what its test proves.
   allocation ceiling; SQ8 / PQ bytes-per-vector footprint assertions.
 - `bench/alloc_gate.md` records the commands and observed results.
 
-## Known residuals
+## Residuals resolved (v0.6.1)
 
-- `Scalar8.code`, `Pq.code` / `codebook`, `Ivf.row` / `centroid` keep trapping on an
-  out-of-range index by design (slice/index accessors); callers bound them.
-- The `u32` node and slot ceilings are guarded by inspection, not by a billion-node test.
-- Loader hardening refuses malformed headers before handing bytes to `pkg/gguf` and `pkg/arrow`;
-  a defect inside those packages on a well-formed-but-adversarial file would still surface as
-  their error, not a `LoaderError`.
+- **Trapping accessors are now checked**: `Scalar8.code`, `Pq.code` / `codebook`, `Ivf.row` /
+  `centroid`, `IvfPq.centroid` / `code` / `assigned` and `Opq.code` return `Option` (`None` on
+  an out-of-range row, component, subspace or centroid) instead of indexing a slice.
+  `tests/goldens_tests.blood`, `tests/pq_tests.blood` and `tests/harden_numeric_tests.blood`
+  assert `None` past the bounds; the OPQ refinement loop unwraps its own in-range lookups.
+- **`u32` ceiling has a boundary test**: `fits_u32_index(n)` (`src/hnsw.blood`) is the single
+  predicate used by the node and slot guards (`n < NONE`, i.e. `4_294_967_294` usable,
+  `NONE = 4_294_967_295` reserved). `tests/hardening_hnsw_tests.blood` checks `0`, `1`,
+  `4_294_967_294`, `4_294_967_295`, `4_294_967_296` and `u64::MAX`.
+- **Loader errors are typed for hostile-but-well-formed inputs**: `arrow_vectors` bounds the
+  requested column against `batch.num_columns()` before `batch.column` (`BadArrow`), and
+  `tests/harden_format_tests.blood` pins the exact variant for each hostile fixture —
+  `n_dims = 0` / `5` → `BadGguf`, `u64::MAX` dims and `2^32 x 2^32` dims → `BadGguf`, a wrong
+  dtype → `BadGguf`, short tensor data → `BadGguf`, a missing tensor → `TensorNotFound`, an
+  empty or truncated Arrow buffer → `BadArrow`, a missing column → `ColumnNotFound`. The
+  2000-buffer fuzz loop still passes, so any random byte string returns `Ok` or a
+  `LoaderError`. A trap internal to `pkg/gguf` / `pkg/arrow` cannot be caught in Blood (no
+  trap handler); the fixtures cover every header field this loader reads.

@@ -217,3 +217,13 @@ test "seeded random insert search remove keeps validate ok and never traps" {
     idx.search_with_scratch(mut sc, q.view_of(), 4u64, 12u64, mut out)?
     assert out.len() <= 4u64
 }
+
+test "u32 node and slot ceilings are checked at the boundary" {
+    assert NONE == 4294967295u32
+    assert fits_u32_index(0u64)
+    assert fits_u32_index(1u64)
+    assert fits_u32_index(4294967294u64)
+    assert !fits_u32_index(4294967295u64)
+    assert !fits_u32_index(4294967296u64)
+    assert !fits_u32_index(u64.MAX)
+}

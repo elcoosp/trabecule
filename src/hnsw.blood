@@ -8,6 +8,12 @@ namespace trabecule
 /// Sentinel for "no node", "no head" or "no slot".
 pub const NONE: u32 = 4294967295u32
 
+/// Whether `n` nodes or link slots stay addressable by a `u32` index: `NONE` is reserved as the
+/// null sentinel, so the ceiling is `NONE` entries (`4_294_967_294` usable).
+pub fn fits_u32_index(n: u64) -> bool {
+    n < NONE.to_u64()
+}
+
 /// Highest level a node may draw; `M = 16` makes level 15 unreachable for realistic sizes.
 pub const LEVEL_CAP: u64 = 16u64
 
@@ -236,7 +242,7 @@ priv fn link_push(mut h: Hnsw, node: u32, layer: u64, nb: u32) fails { HnswError
         h.slot_next[f.to_u64()] = old
         f
     } else {
-        if h.slot_to.len() >= NONE.to_u64() { fail HnswError.BadConfig }
+        if !fits_u32_index(h.slot_to.len()) { fail HnswError.BadConfig }
         h.slot_to.push(nb)
         h.slot_next.push(old)
         (h.slot_to.len() - 1u64).to_u32()
@@ -591,7 +597,7 @@ priv fn search_layer_sc(h: Hnsw, mut sc: SearchScratch, q: [f32], ep: u32, ep_d:
 /// Inserts `v` under caller `id`; returns the internal node index.
 pub fn Hnsw.insert(mut h: Hnsw, id: u64, v: [f32]) -> u64 fails { HnswError } {
     if v.len() != h.dim { fail HnswError.DimMismatch { expected: h.dim, actual: v.len() } }
-    if h.ids.len() >= NONE.to_u64() { fail HnswError.BadConfig }
+    if !fits_u32_index(h.ids.len()) { fail HnswError.BadConfig }
     provide { blas.Ref } {
         let n = h.ids.len().to_u32()
         for x in v { h.vectors.push(x) }

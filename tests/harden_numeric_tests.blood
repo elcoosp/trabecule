@@ -247,7 +247,9 @@ test "Scalar8 keeps finite huge ranges inside i8 codes and handles identical row
     assert std.f32.is_finite(q.scales()[0])
     for r in 0..2u64 {
         for d in 0..2u64 {
-            let c = q.code(r, d)
+            let co = q.code(r, d)
+            assert co.is_some()
+            let c = co ?? 0i8
             assert c >= -127i8
             assert c <= 127i8
         }

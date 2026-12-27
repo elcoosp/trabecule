@@ -94,11 +94,11 @@ test "pq stores one byte per subspace and shrinks f32 16x" {
         assert pq.k() == 16u64
         assert pq.bytes_per_vector() == 8u64
         assert dim * 4u64 / pq.bytes_per_vector() == 16u64
-        for s in 0..8u64 { assert pq.code(0u64, s) < 16u8 }
+        for s in 0..8u64 { assert (pq.code(0u64, s) ?? 255u8) < 16u8 }
         let enc = Vec.with_capacity(8u64)
         pq.encode_into(data.view_of()[0..dim], mut enc)
         assert enc.len() == 8u64
-        for s in 0..8u64 { assert enc[s] == pq.code(0u64, s) }
+        for s in 0..8u64 { assert enc[s] == (pq.code(0u64, s) ?? 255u8) }
         let tbl = Vec.with_capacity(8u64 * 16u64)
         pq.build_table(data.view_of()[0..dim], mut tbl)?
         assert tbl.len() == 128u64
@@ -169,10 +169,11 @@ priv fn ivfpq_pq_scan(idx: IvfPq, q: [f32], k: u64) -> Vec<Hit> {
     let cbs = idx.codebooks()
     let deq = Vec.with_capacity(n * dim)
     for row in 0..n {
-        let c = idx.assigned(row)
-        for d in 0..dim { deq.push(idx.centroid(c)[d]) }
+        let c = idx.assigned(row) ?? 0u64
+        let cen = idx.centroid(c)
+        if cen is .Some(cs) { for d in 0..dim { deq.push(cs[d]) } }
         for s in 0..subs {
-            let base = (s * ncent + idx.code(row, s).to_u64()) * sub_dim
+            let base = (s * ncent + (idx.code(row, s) ?? 0u8).to_u64()) * sub_dim
             for j in 0..sub_dim { deq[row * dim + s * sub_dim + j] += cbs[base + j] }
         }
     }
@@ -316,7 +317,13 @@ test "ivfpq build is deterministic for a fixed seed" {
         let b = IvfPq.build(data.view_of(), ids.view_of(), cfg)?
         for l in 0..4u64 { assert a.list_len(l) == b.list_len(l) }
         for l in 0..4u64 {
-            for d in 0..dim { assert a.centroid(l)[d] == b.centroid(l)[d] }
+            let ca = a.centroid(l)
+            let cb = b.centroid(l)
+            if ca is .Some(sa) && cb is .Some(sb) {
+                for d in 0..dim { assert sa[d] == sb[d] }
+            } else {
+                assert false
+            }
         }
         for r in 0..n {
             for s in 0..4u64 { assert a.code(r, s) == b.code(r, s) }
@@ -401,7 +408,7 @@ test "opq recall@10 vs pq on 400 32-dim vectors" {
         let enc = Vec.with_capacity(subs)
         opq.encode_into(data.view_of()[0..dim], mut enc)
         assert enc.len() == subs
-        for s in 0..subs { assert enc[s] == opq.code(0u64, s) }
+        for s in 0..subs { assert enc[s] == (opq.code(0u64, s) ?? 255u8) }
         let q0 = pq_vec(9000u64, dim)
         let tbl = Vec.with_capacity(subs * 256u64)
         opq.build_table(q0.view_of(), mut tbl)?

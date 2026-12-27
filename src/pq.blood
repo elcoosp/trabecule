@@ -142,9 +142,11 @@ pub fn Pq.bytes_per_vector(pq: Pq) -> u64 {
     pq.subspaces
 }
 
-/// The stored code of `row` in subspace `sub`.
-pub fn Pq.code(pq: Pq, row: u64, sub: u64) -> u8 {
-    pq.codes[row * pq.subspaces + sub]
+/// The stored code of `row` in subspace `sub`, or `None` when `row >= rows` or
+/// `sub >= subspaces`.
+pub fn Pq.code(pq: Pq, row: u64, sub: u64) -> Option<u8> {
+    if row >= pq.rows || sub >= pq.subspaces { return Option.None }
+    .Some(pq.codes[row * pq.subspaces + sub])
 }
 
 /// All codes, row-major `rows * subspaces`.
@@ -152,10 +154,12 @@ pub fn Pq.codes(pq: Pq) -> [u8] {
     pq.codes.view_of()
 }
 
-/// The `sub_dim`-wide centroid `centroid` of subspace `sub`.
-pub fn Pq.codebook(pq: Pq, sub: u64, centroid: u64) -> [f32] from { pq } {
+/// The `sub_dim`-wide centroid `centroid` of subspace `sub`, or `None` when `sub >= subspaces`
+/// or `centroid >= k`.
+pub fn Pq.codebook(pq: Pq, sub: u64, centroid: u64) -> Option<[f32]> from { pq } {
+    if sub >= pq.subspaces || centroid >= pq.k { return Option.None }
     let base = (sub * pq.k + centroid) * pq.sub_dim
-    pq.codebooks.view_of()[base..base + pq.sub_dim]
+    .Some(pq.codebooks.view_of()[base..base + pq.sub_dim])
 }
 
 /// Quantizes `v` into `out` (cleared first): one `u8` per subspace, nearest centroid.
@@ -371,20 +375,22 @@ pub fn IvfPq.bytes_per_vector(x: IvfPq) -> u64 {
     x.subspaces
 }
 
-/// The coarse centroid `c` (`dim` `f32`).
-pub fn IvfPq.centroid(x: IvfPq, c: u64) -> [f32] from { x } {
+/// The coarse centroid `c` (`dim` `f32`), or `None` when `c >= nlist`.
+pub fn IvfPq.centroid(x: IvfPq, c: u64) -> Option<[f32]> from { x } {
+    if c >= x.nlist { return Option.None }
     let base = c * x.dim
-    x.centroids.view_of()[base..base + x.dim]
+    .Some(x.centroids.view_of()[base..base + x.dim])
 }
 
-/// The residual PQ code of `row` in subspace `sub`.
-pub fn IvfPq.code(x: IvfPq, row: u64, sub: u64) -> u8 {
+/// The residual PQ code of `row` in subspace `sub`, or `None` when either index is out of range.
+pub fn IvfPq.code(x: IvfPq, row: u64, sub: u64) -> Option<u8> {
     x.pq.code(row, sub)
 }
 
-/// The coarse list `row` was assigned to.
-pub fn IvfPq.assigned(x: IvfPq, row: u64) -> u64 {
-    x.assigned[row].to_u64()
+/// The coarse list `row` was assigned to, or `None` when `row >= rows`.
+pub fn IvfPq.assigned(x: IvfPq, row: u64) -> Option<u64> {
+    if row >= x.rows { return Option.None }
+    .Some(x.assigned[row].to_u64())
 }
 
 /// All residual codebooks, subspace-major `subspaces * k * sub_dim`.
@@ -801,8 +807,8 @@ priv fn opq_fit_with(data: [f32], rows: u64, dim: u64, subspaces: u64, nbits: u6
         for r in 0..rows {
             target.clear()
             for s in 0..subspaces {
-                let c = pq.code(r, s).to_u64()
-                let cen = pq.codebook(s, c)
+                let c = (pq.code(r, s) ?? 0u8).to_u64()
+                let cen = pq.codebook(s, c) ?? pq.codebook(0u64, 0u64) ?? (fail PqError.Shape { len: 0u64, dim: dim })
                 for x in cen { target.push(x) }
             }
             for p in 0..dim {
@@ -857,8 +863,8 @@ pub fn Opq.rot(opq: Opq) -> [f32] from { opq } { opq.rot.view_of() }
 /// The centering vector subtracted before the rotation.
 pub fn Opq.mean(opq: Opq) -> [f32] from { opq } { opq.mean.view_of() }
 
-/// Stored code of `row` in subspace `sub`.
-pub fn Opq.code(opq: Opq, row: u64, sub: u64) -> u8 { opq.pq.code(row, sub) }
+/// Stored code of `row` in subspace `sub`, or `None` when either index is out of range.
+pub fn Opq.code(opq: Opq, row: u64, sub: u64) -> Option<u8> { opq.pq.code(row, sub) }
 
 /// All codes of the rotated index, row-major `rows * subspaces`.
 pub fn Opq.codes(opq: Opq) -> [u8] { opq.pq.codes() }
