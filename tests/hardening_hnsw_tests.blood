@@ -1,0 +1,219 @@
+/// Adversarial edge cases for the HNSW state machine: config bounds, non-finite scores,
+/// boundary parameters, tombstones, duplicate ids and seeded fuzz.
+namespace trabecule
+
+@overflow(wrap)
+priv fn hgen(seed: u64, dim: u64) -> Vec<f32> {
+    let v = Vec.with_capacity(dim)
+    let s = seed * 6364136223846793005u64 + 1442695040888963407u64
+    for _ in 0..dim {
+        s = s * 6364136223846793005u64 + 1442695040888963407u64
+        v.push((s >> 40u64).to_f32() / 16777216.0f32)
+    }
+    v
+}
+
+@overflow(wrap)
+priv fn lcg(s: u64) -> u64 {
+    s * 6364136223846793005u64 + 1442695040888963407u64
+}
+
+priv fn is_bad_config(cfg: Config) -> bool {
+    match try Hnsw.new(cfg) {
+        .Ok(_) => false,
+        .Err(e) => e == HnswError.BadConfig,
+    }
+}
+
+test "config bounds are validated without overflow" {
+    assert is_bad_config(Config { dim: 0u64 })
+    assert is_bad_config(Config { dim: 4u64, m: 1u64 })
+    assert is_bad_config(Config { dim: 4u64, m: u64.MAX })
+    assert is_bad_config(Config { dim: 4u64, m: MAX_M + 1u64 })
+    assert is_bad_config(Config { dim: 4u64, ef_construction: 0u64 })
+    assert is_bad_config(Config { dim: 4u64, ef_construction: u64.MAX })
+    assert is_bad_config(Config { dim: 4u64, ef_construction: MAX_EF_CONSTRUCTION + 1u64 })
+    assert is_bad_config(Config { dim: u64.MAX })
+    assert is_bad_config(Config { dim: MAX_DIM + 1u64 })
+    let idx = Hnsw.new(Config { dim: 4u64, m: 2u64, ef_construction: 1u64, seed: u64.MAX })?
+    assert idx.len() == 0u64
+}
+
+test "search and brute_force handle k and ef boundaries" {
+    let dim: u64 = 4u64
+    let idx = Hnsw.new(Config { dim: dim, m: 4u64, ef_construction: 16u64, seed: 2u64 })?
+    let q: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    assert idx.search(q, 0u64, 0u64)?.len() == 0u64
+    assert idx.search(q, u64.MAX, u64.MAX)?.len() == 0u64
+    assert idx.brute_force(q, 0u64)?.len() == 0u64
+    assert idx.brute_force(q, u64.MAX)?.len() == 0u64
+    let a: [f32; 4] = [1.0, 0.0, 0.0, 0.0]
+    idx.insert(10u64, a)?
+    assert idx.search(q, 0u64, 16u64)?.len() == 0u64
+    assert idx.search(a, 1u64, 0u64)?.len() == 1u64
+    assert idx.search(a, 5u64, 0u64)?.len() == 1u64
+    assert idx.search(a, u64.MAX, 0u64)?.len() == 1u64
+    assert idx.search(a, 0u64, u64.MAX)?.len() == 0u64
+    assert idx.brute_force(a, 0u64)?.len() == 0u64
+    assert idx.brute_force(a, u64.MAX)?.len() == 1u64
+    idx.remove(10u64)
+    assert idx.search(a, 5u64, 16u64)?.len() == 0u64
+    assert idx.brute_force(a, 5u64)?.len() == 0u64
+}
+
+test "search and brute_force report DimMismatch without recoding to Blas" {
+    let idx = Hnsw.new(Config { dim: 4u64, m: 4u64, ef_construction: 16u64 })?
+    let good: [f32; 4] = [1.0, 2.0, 3.0, 4.0]
+    idx.insert(0u64, good)?
+    let bad: [f32; 3] = [1.0, 2.0, 3.0]
+    let want = HnswError.DimMismatch { expected: 4u64, actual: 3u64 }
+    match try idx.search(bad, 1u64, 4u64) {
+        .Ok(_) => assert false,
+        .Err(e) => assert e == want,
+    }
+    match try idx.brute_force(bad, 1u64) {
+        .Ok(_) => assert false,
+        .Err(e) => assert e == want,
+    }
+    match try idx.insert(1u64, bad) {
+        .Ok(_) => assert false,
+        .Err(e) => assert e == want,
+    }
+    let sc = SearchScratch.new()
+    let out: Vec<Hit> = Vec.new()
+    match try idx.search_with_scratch(mut sc, bad, 1u64, 4u64, mut out) {
+        .Ok(_) => assert false,
+        .Err(e) => assert e == want,
+    }
+    assert idx.len() == 1u64
+}
+
+test "duplicate ids both returned, remove tombstones all, reinsert is live" {
+    let dim: u64 = 4u64
+    let idx = Hnsw.new(Config { dim: dim, m: 4u64, ef_construction: 16u64, seed: 4u64 })?
+    let a: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    let b: [f32; 4] = [1.0, 0.0, 0.0, 0.0]
+    let n0 = idx.insert(7u64, a)?
+    let n1 = idx.insert(7u64, b)?
+    assert n0 == 0u64
+    assert n1 == 1u64
+    assert idx.len() == 2u64
+    let hits = idx.search(a, 5u64, 16u64)?
+    let count: u64 = 0u64
+    for h in hits {
+        if h.id == 7u64 { count += 1u64 }
+    }
+    assert count == 2u64
+    assert idx.remove(7u64) == 2u64
+    assert idx.live_len() == 0u64
+    assert idx.search(a, 5u64, 16u64)?.len() == 0u64
+    assert idx.remove(999u64) == 0u64
+    idx.insert(7u64, b)?
+    assert idx.live_len() == 1u64
+    let again = idx.search(b, 5u64, 16u64)?
+    assert again.len() == 1u64
+    assert again[0].id == 7u64
+    assert idx.validate().ok()
+}
+
+test "non-finite vectors use a total order and never trap or hang" {
+    let dim: u64 = 4u64
+    let idx = Hnsw.new(Config { dim: dim, m: 4u64, ef_construction: 16u64, seed: 13u64 })?
+    let a: [f32; 4] = [1.0, 0.0, 0.0, 0.0]
+    let b: [f32; 4] = [0.0, 1.0, 0.0, 0.0]
+    idx.insert(1u64, a)?
+    idx.insert(2u64, b)?
+    let nanv: [f32; 4] = [std.f32.NAN, 0.0, 0.0, 0.0]
+    let infv: [f32; 4] = [std.f32.INFINITY, 0.0, 0.0, 0.0]
+    let ninfv: [f32; 4] = [std.f32.NEG_INFINITY, 0.0, 0.0, 0.0]
+    idx.insert(3u64, nanv)?
+    idx.insert(4u64, infv)?
+    idx.insert(5u64, ninfv)?
+    assert idx.validate().ok()
+    let qn: [f32; 4] = [std.f32.NAN, std.f32.NAN, 0.0, 0.0]
+    let hits = idx.search(qn, 4u64, 16u64)?
+    assert hits.len() == 4u64
+    assert idx.brute_force(qn, 4u64)?.len() == 4u64
+    let qi: [f32; 4] = [std.f32.INFINITY, 0.0, 0.0, 0.0]
+    assert idx.search(qi, 2u64, 8u64)?.len() == 2u64
+    let top = idx.search(a, 1u64, 8u64)?
+    assert top.len() == 1u64
+    assert top[0].id == 1u64
+}
+
+test "validate holds after pruning and after removing the entry node" {
+    let dim: u64 = 8u64
+    let idx = Hnsw.new(Config { dim: dim, m: 2u64, ef_construction: 16u64, seed: 9u64 })?
+    for i in 0..40u64 {
+        let v = hgen(i + 1u64, dim)
+        idx.insert(i, v.view_of())?
+    }
+    assert idx.validate().ok()
+    let maxl = idx.max_level()
+    let n = idx.len()
+    for i in 0..n {
+        if idx.level_of(i) == maxl {
+            idx.remove(idx.id_at(i))
+        }
+    }
+    assert idx.validate().ok()
+    for i in 0..n {
+        if i % 2u64 == 0u64 {
+            idx.remove(idx.id_at(i))
+        }
+    }
+    let inv = idx.validate()
+    assert inv.ok()
+    assert inv.degree_violations == 0u64
+    let q = hgen(99u64, dim)
+    let got = idx.search(q.view_of(), 5u64, 16u64)?
+    assert got.len() <= 5u64
+}
+
+test "recall_at and brute_force edge cases" {
+    let empty: Vec<Hit> = Vec.new()
+    assert recall_at(empty.view_of(), empty.view_of()) == 1.0f64
+    let idx = Hnsw.new(Config { dim: 4u64, m: 4u64, ef_construction: 16u64 })?
+    let q: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    assert idx.brute_force(q, 3u64)?.len() == 0u64
+    let one = Vec.with_capacity(1u64)
+    one.push(Hit { id: 0u64, score: 0.0f32 })
+    assert recall_at(one.view_of(), empty.view_of()) == 1.0f64
+    assert recall_at(empty.view_of(), one.view_of()) == 0.0f64
+}
+
+test "seeded random insert search remove keeps validate ok and never traps" {
+    let dim: u64 = 4u64
+    let idx = Hnsw.new(Config { dim: dim, m: 2u64, ef_construction: 12u64, seed: 12345u64 })?
+    let state: u64 = 0x12345678u64
+    let live_cap: u64 = 24u64
+    for step in 0..240u64 {
+        let r = lcg(state)
+        state = r
+        let op = r % 4u64
+        if op < 2u64 {
+            let id = (r >> 8u64) % live_cap
+            let v = hgen(r ^ step, dim)
+            idx.insert(id, v.view_of())?
+        } else if op == 2u64 {
+            let id = (r >> 16u64) % live_cap
+            let removed = idx.remove(id)
+            assert removed <= live_cap
+        } else {
+            let q = hgen(r ^ 0x5555u64, dim)
+            let k = (r >> 24u64) % 7u64
+            let ef = (r >> 40u64) % 10u64
+            let hits = idx.search(q.view_of(), k, ef)?
+            assert hits.len() <= k
+            if step % 20u64 == 0u64 {
+                assert idx.validate().ok()
+            }
+        }
+    }
+    assert idx.validate().ok()
+    let sc = SearchScratch.new()
+    let out = Vec.with_capacity(4u64)
+    let q = hgen(4242u64, dim)
+    idx.search_with_scratch(mut sc, q.view_of(), 4u64, 12u64, mut out)?
+    assert out.len() <= 4u64
+}
