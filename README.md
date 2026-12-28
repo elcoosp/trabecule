@@ -6,7 +6,7 @@
   </p>
   <p>
     <a href="https://github.com/elcoosp/trabecule/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/elcoosp/trabecule/ci.yml?style=flat-square&label=ci" alt="CI status"/></a>
-    <a href="https://github.com/elcoosp/trabecule/releases/tag/v0.7.3"><img src="https://img.shields.io/badge/version-0.7.3-blue?style=flat-square" alt="Version 0.7.3"/></a>
+    <a href="https://github.com/elcoosp/trabecule/releases/tag/v0.7.4"><img src="https://img.shields.io/badge/version-0.7.4-blue?style=flat-square" alt="Version 0.7.4"/></a>
     <a href="https://github.com/elcoosp/trabecule/blob/main/package.blood"><img src="https://img.shields.io/badge/blood-0.0.25-7c3aed?style=flat-square" alt="Blood 0.0.25"/></a>
     <a href="https://github.com/elcoosp/trabecule/blob/main/docs/STATUS.md"><img src="https://img.shields.io/badge/tests-151%20passing-brightgreen?style=flat-square" alt="151 tests passing"/></a>
     <a href="https://github.com/elcoosp/trabecule/blob/main/docs/CLAIMS.md"><img src="https://img.shields.io/badge/unsafe-0-brightgreen?style=flat-square" alt="Zero unsafe"/></a>
@@ -157,7 +157,7 @@ let idx = trabecule.index_texts([1u64, 2u64], ["nearest neighbour graph", "crdt 
 let hits = trabecule.search_texts(mut idx, "crdt merge", 2u64, 32u64)?
 ```
 
-`glotte` (pinned `v0.3.0`) provides locale collation: `TextIndex` breaks equal-score search
+`glotte` (pinned `v0.4.0`) provides locale collation: `TextIndex` breaks equal-score search
 ties by CLDR collation for its locale, and `sort_localized(locale, words)` sorts strings with
 the same collator (`tests/glotte_tests.blood`: Swedish `ä` after `z`, English `Ä` with `A`).
 
@@ -259,7 +259,7 @@ Choose hnswlib or usearch if throughput is the only axis today. Choose trabecule
 ## Status
 
 > [!IMPORTANT]
-> Pre-alpha (`0.7.3`). The API has not stabilised before 1.0; no back-compat layers are kept. Not production-ready.
+> Pre-alpha (`0.7.4`). The API has not stabilised before 1.0; no back-compat layers are kept. Not production-ready.
 
 - Tests: 151 passing (`blood test`), `blood check` clean, `blood lint .` 0 findings.
 - Measured on macOS arm64 (Mac mini) with Blood 0.0.23 and re-verified on 0.0.25. CI runs on macOS 15 and Ubuntu 24.04 (`.github/workflows/ci.yml`); the latest `main` run is green on both legs, and `tests/goldens_tests.blood` produces identical digests on Linux x86_64 under Docker ([bench/ci.md](bench/ci.md), [goldens/README.md](goldens/README.md)).

@@ -1,6 +1,6 @@
 ---
 project: trabecule
-version: 0.7.3
+version: 0.7.4
 updated: 2026-12-25
 toolchain: 0.0.25
 overall: partial
@@ -108,6 +108,10 @@ blood run main                                             # bench/run.blood, wr
   `kmeans` and `verify` dependency seams (`blood pkg lock` verified). HNSW ported to flat SoA +
   slot arena; neighbour heuristic, mutual links and pruning match hnswlib semantics. SQ8 and
   snapshot shipped.
+- **2026-12-28 — v0.7.4 (glotte v0.4.0).** Repinned `glotte` to `v0.4.0` (lock `f583b6e495ca`):
+  15 locales, HTML-safe MF2 + message parts, catalogue JSON/audit, currency/units, RTL/RFC 4647.
+  Collation tie-break tests green; check ok, lint 0.
+
 - **2026-12-28 — v0.7.3 (glotte v0.3.0).** Repinned `glotte` to `v0.3.0` (compact/unit styles,
   zone names, collation perf pass); collation tie-break tests still green. 151/151 tests, lint 0,
   check ok.

@@ -5,7 +5,7 @@
   "language": "blood",
   "toolchain": "0.0.25",
   "license": "MIT OR Apache-2.0",
-  "version": "0.7.3",
+  "version": "0.7.4",
   "tags": [
     "ann",
     "vector-search",
