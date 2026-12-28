@@ -1,7 +1,7 @@
 ---
 project: trabecule
-version: 0.7.4
-updated: 2026-12-25
+version: 0.7.5
+updated: 2026-12-28
 toolchain: 0.0.25
 overall: partial
 milestones:
@@ -48,7 +48,7 @@ milestones:
   - id: W10
     status: done
     gate: "hostile-input fuzz, numeric policy, HNSW invariants, secondary indexes, alloc gates; toolchain 0.0.25"
-    evidence: "tests/harden_format_tests.blood, harden_numeric_tests, hardening_hnsw_tests, harden_search_tests, harden_alloc_tests, coag_tests, fibrine_tests, thrombin_tests, glotte_tests; 151/151 tests on 0.0.25; docs/HARDENING.md"
+    evidence: "tests/harden_format_tests.blood, harden_numeric_tests, hardening_hnsw_tests, harden_search_tests, harden_alloc_tests, coag_tests, fibrine_tests, thrombin_tests, glotte_tests; 152/152 tests on 0.0.25; docs/HARDENING.md"
     agent_days: 3
   - id: W9
     status: done
@@ -79,7 +79,7 @@ blood run main                                             # bench/run.blood, wr
 | --- | --- | --- |
 | type + ownership | `blood check` | ok |
 | lint | `blood lint .` | `ok: 0 lint findings` (`blood-lint.json` allows `unwired_export` for library API) |
-| unit/integration | `blood test` (0.0.25) | `passed=151 failed=0 refused=0` |
+| unit/integration | `blood test` (0.0.25) | `passed=152 failed=0 refused=0` |
 | measured ledger | `blood test ledger_tests.blood -k ledger --show-output` | recall@10 1.0 at ef=16/32/64 on 800x16; 1.4k-3.1k QPS native |
 | warm zero-alloc | `blood test hnsw.blood -k budget` | pass (`@budget(max_heap_allocs: 0)`) |
 | model proof | `blood test verify_model_tests.blood` | 3 pass (Proved, Caught, Proved) |
@@ -101,6 +101,7 @@ blood run main                                             # bench/run.blood, wr
 | QPS round 2 | `bench/qps.md` Round 2 | +1.20x-1.28x sequential, batch 29,249 QPS at ef 40 (10 workers) |
 | verify 4-node | `blood test verify_model_tests.blood` | Proved on 41 / 64 states, 3 mutants Caught |
 | SLO | `blood test slo_tests.blood` | gates in slo.toml parse and evaluate |
+| competitor brief | `bench/competitors.md` | BloodDB exact scan 1.38 ms p50 10k×768; sic/gyrase not comparable; inverse-norm caching added to HNSW cosine |
 
 ## Handoff log
 
@@ -180,3 +181,7 @@ blood run main                                             # bench/run.blood, wr
   Insert throughput is still the next bottleneck (≈13 ms/insert at 800x16, native,
   `blas.Ref` scalar path): profile the allocation sites in `select_heuristic` and the
   mutual-link loop first.
+
+- **2026-12-28 — v0.7.5.** Competitor brief (BloodDB, sic, gyrase) in `bench/competitors.md`;
+  BloodDB's inverse-norm caching adopted for HNSW SIMD cosine (one dot pass instead of three).
+  Non-blocking `halyard plan` CI job added. 152/152 tests, lint 0.
