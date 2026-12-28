@@ -206,3 +206,22 @@ measured same-load single-thread points are:
   re-run here, so it is not an equal-thread comparison and should not be cited as parity.
 - Build time is unchanged in this round (`~4.1-4.6 s` on the loaded machine), still far
   slower than hnswlib/USearch (~64 ms); parallel batch query does not address build time.
+
+
+## Blocked measurement — 2026-12-28 (post-restart, norm caching)
+
+The cosine inverse-norm caching change (`src/hnsw.blood`, v0.7.5) could not be timed on this
+shared Mac mini: `uptime` recorded load averages between 39 and 67 (other local agents
+building), and the ef sweep was non-monotonic. Per the measurement policy no QPS is claimed
+for that change; the previous Round 2 table above remains the recorded claim.
+
+Rerun when the host is quiet (load average under ~4), median of at least 5 runs, and record
+the command and `uptime` in the results:
+
+```sh
+uptime
+blood test bench/compete_tests.blood -k compete --timeout=600 --show-output
+```
+
+A valid run must show recall@10 increasing with ef and QPS decreasing with ef; reject the
+run if either monotonicity check fails.

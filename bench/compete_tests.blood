@@ -34,17 +34,36 @@ test "compete: hnsw cosine 2000x32" {
             for h in truth { truth_ids.push(h.id) }
         }
         for ef in [16u64, 32u64, 64u64] {
-            let tq = std.time.Timer.start()
-            let rec: f64 = 0.0
-            for q in 0..qn {
-                let hits = idx.search(queries.view_of()[q * dim..q * dim + dim], k, ef)?
-                let truth_v = Vec.with_capacity(k)
-                for j in 0..k { truth_v.push(Hit { id: truth_ids[q * k + j], score: 0.0f32 }) }
-                rec += recall_at(hits.view_of(), truth_v.view_of())
+            let samples: Vec<f64> = Vec.with_capacity(5u64)
+            let rec_last: f64 = 0.0
+            for _ in 0..5u64 {
+                let tq = std.time.Timer.start()
+                let rec: f64 = 0.0
+                for q in 0..qn {
+                    let hits = idx.search(queries.view_of()[q * dim..q * dim + dim], k, ef)?
+                    let truth_v = Vec.with_capacity(k)
+                    for j in 0..k { truth_v.push(Hit { id: truth_ids[q * k + j], score: 0.0f32 }) }
+                    rec += recall_at(hits.view_of(), truth_v.view_of())
+                }
+                let qns = tq.elapsed_ns()
+                let qps = qn.to_f64() * 1000000000.0f64 / qns.to_f64()
+                samples.push(qps)
+                rec_last = rec / qn.to_f64()
             }
-            let qns = tq.elapsed_ns()
-            let qps = qn.to_f64() * 1000000000.0f64 / qns.to_f64()
-            let _ = dbg("compete hnsw cosine n=${n} dim=${dim} ef=${ef} build_ms=${build_ns / 1000000u64} recall@10=${rec / qn.to_f64()} qps=${qps}")
+            let a: u64 = 1u64
+            let ns = samples.len()
+            while a < ns {
+                let key = samples[a]
+                let b = a
+                while b > 0u64 && samples[b - 1u64] > key {
+                    samples[b] = samples[b - 1u64]
+                    b -= 1u64
+                }
+                samples[b] = key
+                a += 1u64
+            }
+            let med = samples[2u64]
+            let _ = dbg("compete hnsw cosine n=${n} dim=${dim} ef=${ef} build_ms=${build_ns / 1000000u64} recall@10=${rec_last} qps_median5=${med} qps_min=${samples[0u64]} qps_max=${samples[4u64]}")
         }
     }
 }

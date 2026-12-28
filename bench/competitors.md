@@ -30,5 +30,8 @@ below are recorded only where they come from a paired, quiet run; noisy timings 
   lower bound on vector-scan cost and the source of the norm-caching idea.
 - sic and gyrase do not expose a comparable in-process ANN index benchmark, so no head-to-head
   numbers are claimed.
-- Local absolute QPS for trabecule during this brief were not trusted because of host load;
-  the prior quiet-run numbers in `bench/qps.md` remain the recorded baseline.
+- Local absolute QPS for trabecule during this brief were not trusted because of host load
+  (39–67 after the reboot; 49–120 during the first pass); the measurement is recorded as
+  blocked in `bench/qps.md` and the prior quiet-run numbers remain the recorded baseline.
+- The harness now takes 5 samples per ef and reports the median plus min/max; publish only
+  when the ef sweep is monotonic (recall up, QPS down).
