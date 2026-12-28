@@ -1,16 +1,17 @@
 <div align="center">
-  <img src="docs/logo.png" alt="trabecule logo" width="300"/>
+  <img src="https://cdn.jsdelivr.net/gh/elcoosp/trabecule@main/docs/logo.png" alt="trabecule logo" width="300"/>
   <p>
     <strong>An approximate nearest neighbour index in pure Blood: HNSW over BLAS distances, graph invariants proved in-language, no GC and no <code>unsafe</code>.</strong><br/>
     trabecule implements HNSW (the hnswlib algorithm) on flat SoA buffers, IVF and product quantization on <code>pkg/kmeans</code>, and filtered search with ColBERT MaxSim rerank. Distances go through the real <code>blas.Blas</code> contract, SIMD kernels use <code>std.simd</code>, and the HNSW link-degree invariant is proved exhaustively with <code>pkg/verify</code> — with a mutation gate that catches a removed guard. It targets Blood developers who need vectors searchable on a laptop, a server or a browser tab: a warm search allocates zero heap bytes and a 59 KB wasm build runs in one HTML page.
   </p>
   <p>
     <a href="https://github.com/elcoosp/trabecule/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/elcoosp/trabecule/ci.yml?style=flat-square&label=ci" alt="CI status"/></a>
-    <a href="https://github.com/elcoosp/trabecule/releases/tag/v0.7.5"><img src="https://img.shields.io/badge/version-0.7.5-blue?style=flat-square" alt="Version 0.7.5"/></a>
-    <a href="https://github.com/elcoosp/trabecule/blob/main/package.blood"><img src="https://img.shields.io/badge/blood-0.0.25-7c3aed?style=flat-square" alt="Blood 0.0.25"/></a>
-    <a href="https://github.com/elcoosp/trabecule/blob/main/docs/STATUS.md"><img src="https://img.shields.io/badge/tests-152%20passing-brightgreen?style=flat-square" alt="152 tests passing"/></a>
-    <a href="https://github.com/elcoosp/trabecule/blob/main/docs/CLAIMS.md"><img src="https://img.shields.io/badge/unsafe-0-brightgreen?style=flat-square" alt="Zero unsafe"/></a>
-    <a href="https://github.com/elcoosp/trabecule/blob/main/LICENSE-APACHE"><img src="https://img.shields.io/github/license/elcoosp/trabecule?style=flat-square" alt="License"/></a>
+    <a href="https://github.com/elcoosp/trabecule/releases/latest"><img src="https://img.shields.io/github/v/release/elcoosp/trabecule?style=flat-square" alt="Latest release"/></a>
+    <a href="LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue?style=flat-square" alt="License: MIT OR Apache-2.0"/></a>
+    <a href="package.blood"><img src="https://img.shields.io/badge/blood-0.0.25-B3122E?style=flat-square" alt="Blood toolchain 0.0.25"/></a>
+    <a href="docs/STATUS.md"><img src="https://img.shields.io/badge/tests-152%20passing-brightgreen?style=flat-square" alt="152 tests passing"/></a>
+    <a href="docs/CLAIMS.md"><img src="https://img.shields.io/badge/unsafe-0-brightgreen?style=flat-square" alt="Zero unsafe"/></a>
+    <a href="docs/CLAIMS.md"><img src="https://img.shields.io/badge/proof-Proof.Proved-B3122E?style=flat-square" alt="Proof.Proved"/></a>
   </p>
   <p>
     <a href="#quickstart">Quickstart</a> •
@@ -30,7 +31,7 @@ Requires Blood 0.0.25 and Clang 16+. Add the package to `package.blood`:
 Package {
     name: "app"
     entry: "app.main"
-    deps: [Dep { name: "trabecule", source: .Git { url: "https://github.com/elcoosp/trabecule", tag: "v0.3.0" } }]
+    deps: [Dep { name: "trabecule", source: .Git { url: "https://github.com/elcoosp/trabecule", tag: "v0.7.5" } }]
     grants: [Grant { via: ["trabecule", "kmeans"], caps: [.Scheduler] }]
 }
 ```
@@ -259,7 +260,7 @@ Choose hnswlib or usearch if throughput is the only axis today. Choose trabecule
 ## Status
 
 > [!IMPORTANT]
-> Pre-alpha (`0.7.4`). The API has not stabilised before 1.0; no back-compat layers are kept. Not production-ready.
+> Pre-alpha (`0.7.5`). The API has not stabilised before 1.0; no back-compat layers are kept. Not production-ready.
 
 - Tests: 152 passing (`blood test`), `blood check` clean, `blood lint .` 0 findings.
 - Measured on macOS arm64 (Mac mini) with Blood 0.0.23 and re-verified on 0.0.25. CI runs on macOS 15 and Ubuntu 24.04 (`.github/workflows/ci.yml`); the latest `main` run is green on both legs, and `tests/goldens_tests.blood` produces identical digests on Linux x86_64 under Docker ([bench/ci.md](bench/ci.md), [goldens/README.md](goldens/README.md)).
