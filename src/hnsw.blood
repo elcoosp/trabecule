@@ -93,6 +93,7 @@ pub struct Hnsw {
     priv ef_construction: u64
     priv mult: f64
     priv vectors: Vec<f32>
+    priv inv_norms: Vec<f32>
     priv ids: Vec<u64>
     priv levels: Vec<u8>
     priv deleted: Vec<u8>
@@ -152,6 +153,7 @@ pub fn Hnsw.new(cfg: Config) -> Hnsw fails { HnswError } {
         ef_construction: cfg.ef_construction,
         mult: 1.0f64 / std.f64.ln(cfg.m.to_f64()),
         vectors: Vec.new(),
+        inv_norms: Vec.new(),
         ids: Vec.new(),
         levels: Vec.new(),
         deleted: Vec.new(),
@@ -367,10 +369,32 @@ priv fn link_has(h: Hnsw, node: u32, layer: u64, nb: u32) -> bool {
     false
 }
 
+/// Inverse L2 norm cached per stored vector: `NaN` propagates, zero/overflow collapse to `0`.
+priv fn inv_norm(x: [f32]) -> f32 {
+    let s: f32 = 0.0
+    for v in x { s += v * v }
+    if std.f32.is_nan(s) { return s }
+    if s <= 0.0f32 || s == std.f32.INFINITY { return 0.0f32 }
+    1.0f32 / s.sqrt()
+}
+
+/// Cosine distance from precomputed inverse norms: one dot pass instead of three SIMD passes,
+/// matching [[cosine_simd]]'s canonicalisation (NaN to `+inf`, zero-norm inputs at `1`).
+priv fn cos_cached(q: [f32], row: [f32], qinv: f32, rinv: f32) -> f32 {
+    if std.f32.is_nan(qinv) || std.f32.is_nan(rinv) { return std.f32.INFINITY }
+    if qinv <= 0.0f32 || rinv <= 0.0f32 { return 1.0f32 }
+    let d = dot_simd(q, row)
+    if d == std.f32.INFINITY { return std.f32.INFINITY }
+    total_d(1.0f32 - d * qinv * rinv)
+}
+
 /// Distance between slice `q` and node `node`'s stored vector, dispatched on `h.kernel`.
-priv fn dist_node(h: Hnsw, q: [f32], node: u32) -> f32 needs { blas.Blas } fails { HnswError } {
+priv fn dist_node(h: Hnsw, q: [f32], node: u32, qinv: f32) -> f32 needs { blas.Blas } fails { HnswError } {
     let base = node.to_u64() * h.dim
     let row = h.vectors.view_of()[base..base + h.dim]
+    if h.kernel == .Simd && h.metric == .Cosine {
+        return cos_cached(q, row, qinv, h.inv_norms[node.to_u64()])
+    }
     let raw = match h.kernel {
         .Simd => distance_simd(h.metric, q, row),
         .Blas => distance(h.metric, q, row) catch { _ => fail HnswError.Blas },
@@ -384,6 +408,9 @@ priv fn dist_pair(h: Hnsw, a: u32, b: u32) -> f32 needs { blas.Blas } fails { Hn
     let bb = b.to_u64() * h.dim
     let ra = h.vectors.view_of()[ab..ab + h.dim]
     let rb = h.vectors.view_of()[bb..bb + h.dim]
+    if h.kernel == .Simd && h.metric == .Cosine {
+        return cos_cached(ra, rb, h.inv_norms[a.to_u64()], h.inv_norms[b.to_u64()])
+    }
     let raw = match h.kernel {
         .Simd => distance_simd(h.metric, ra, rb),
         .Blas => distance(h.metric, ra, rb) catch { _ => fail HnswError.Blas },
@@ -544,10 +571,12 @@ priv fn heap_replace_max(mut hp: Vec<HeapNode>, id: u32, d: f32) {
 /// Greedy ef-1 descent: repeatedly move to a closer neighbour until none is closer.
 priv fn greedy(h: Hnsw, q: [f32], start: u32, layer: u64) -> u32 needs { blas.Blas } fails { HnswError } {
     let cur = start
-    let cur_d = dist_node(h, q, cur)?
+    let qinv = if h.kernel == .Simd && h.metric == .Cosine { inv_norm(q) } else { 0.0f32 }
+    let cur_d = dist_node(h, q, cur, qinv)?
     let simd = h.kernel == .Simd
     let metric = h.metric
     let dim = h.dim
+    let invs = h.inv_norms.view_of()
     let vecs = h.vectors.view_of()
     let tos = h.slot_to.view_of()
     let nxs = h.slot_next.view_of()
@@ -571,7 +600,13 @@ priv fn greedy(h: Hnsw, q: [f32], start: u32, layer: u64) -> u32 needs { blas.Bl
             let nb = tos[s.to_u64()]
             let base = nb.to_u64() * dim
             let row = vecs[base..base + dim]
-            let d = total_d(if simd { distance_simd(metric, q, row) } else { distance(metric, q, row) catch { _ => fail HnswError.Blas } })
+            let d = if metric == .Cosine {
+                cos_cached(q, row, qinv, invs[nb.to_u64()])
+            } else if simd {
+                total_d(distance_simd(metric, q, row))
+            } else {
+                total_d(distance(metric, q, row) catch { _ => fail HnswError.Blas })
+            }
             if d < best_d {
                 best_d = d
                 best = nb
@@ -605,6 +640,8 @@ priv fn search_layer_sc(h: Hnsw, mut sc: SearchScratch, q: [f32], ep: u32, ep_d:
     let simd = h.kernel == .Simd
     let metric = h.metric
     let dim = h.dim
+    let qinv = if simd && metric == .Cosine { inv_norm(q) } else { 0.0f32 }
+    let invs = h.inv_norms.view_of()
     let vecs = h.vectors.view_of()
     let tos = h.slot_to.view_of()
     let nxs = h.slot_next.view_of()
@@ -632,7 +669,13 @@ priv fn search_layer_sc(h: Hnsw, mut sc: SearchScratch, q: [f32], ep: u32, ep_d:
                 vis[nbi] = st
                 let base = nbi * dim
                 let row = vecs[base..base + dim]
-                let d = total_d(if simd { distance_simd(metric, q, row) } else { distance(metric, q, row) catch { _ => fail HnswError.Blas } })
+                let d = if metric == .Cosine {
+                    cos_cached(q, row, qinv, invs[nb.to_u64()])
+                } else if simd {
+                    total_d(distance_simd(metric, q, row))
+                } else {
+                    total_d(distance(metric, q, row) catch { _ => fail HnswError.Blas })
+                }
                 let worst = sc.rh[0].d
                 if sc.rh.len() < ef || d < worst {
                     heap_push_min(mut sc.ch, nb, d)
@@ -654,6 +697,8 @@ pub fn Hnsw.insert(mut h: Hnsw, id: u64, v: [f32]) -> u64 fails { HnswError } {
     if !fits_u32_index(h.ids.len()) { fail HnswError.BadConfig }
     provide { blas.Ref } {
         let n = h.ids.len().to_u32()
+        h.inv_norms.push(inv_norm(v))
+        let vqinv = if h.kernel == .Simd && h.metric == .Cosine { inv_norm(v) } else { 0.0f32 }
         for x in v { h.vectors.push(x) }
         h.ids.push(id)
         h.deleted.push(0u8)
@@ -681,7 +726,7 @@ pub fn Hnsw.insert(mut h: Hnsw, id: u64, v: [f32]) -> u64 fails { HnswError } {
             layer -= 1u64
         }
         let cur = ep
-        let cur_d = dist_node(h, v, cur)?
+        let cur_d = dist_node(h, v, cur, vqinv)?
         let top = if lv < h.max_level { lv } else { h.max_level }
         loop (l: u64 = top) {
             search_layer(mut h, v, cur, cur_d, h.ef_construction, l)?
@@ -779,7 +824,7 @@ pub fn Hnsw.insert(mut h: Hnsw, id: u64, v: [f32]) -> u64 fails { HnswError } {
             }
             if l == 0u64 { break }
             cur = h.chosen[0]
-            cur_d = dist_node(h, v, cur)?
+            cur_d = dist_node(h, v, cur, vqinv)?
             continue(l - 1u64)
         }
         if lv > h.max_level {
@@ -834,7 +879,8 @@ priv fn search_core(h: Hnsw, mut sc: SearchScratch, query: [f32], k: u64, ef: u6
     let ef_raw = if ef < k { k } else { ef }
     let n = h.ids.len()
     let ef_eff = if ef_raw > n { n } else { ef_raw }
-    let ep_d = dist_node(h, query, cur_ep)?
+    let qinv = if h.kernel == .Simd && h.metric == .Cosine { inv_norm(query) } else { 0.0f32 }
+    let ep_d = dist_node(h, query, cur_ep, qinv)?
     search_layer_sc(h, mut sc, query, cur_ep, ep_d, ef_eff, 0u64)?
     let found = sc.rh.len()
     sc.ord.clear()
@@ -979,10 +1025,11 @@ pub fn Hnsw.validate(h: Hnsw) -> Invariants {
 pub fn Hnsw.brute_force(h: Hnsw, query: [f32], k: u64) -> Vec<Hit> fails { HnswError } {
     if query.len() != h.dim { fail HnswError.DimMismatch { expected: h.dim, actual: query.len() } }
     let all = Vec.with_capacity(h.ids.len())
+    let qinv = if h.kernel == .Simd && h.metric == .Cosine { inv_norm(query) } else { 0.0f32 }
     provide { blas.Ref } {
         for i in 0..h.ids.len() {
             if h.deleted[i] == 0u8 {
-                let d = dist_node(h, query, i.to_u32())?
+                let d = dist_node(h, query, i.to_u32(), qinv)?
                 all.push(Hit { id: h.ids[i], score: d })
             }
         }

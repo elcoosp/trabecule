@@ -1,0 +1,50 @@
+/// Local competitor baseline: HNSW cosine on 2000 x 32, k=10, ef sweep, build + query QPS
+/// and recall@10 vs brute force. Run with `blood test bench/compete_tests.blood -k compete --show-output`.
+namespace trabecule
+
+@overflow(wrap)
+priv fn dvec(seed: u64, dim: u64) -> Vec<f32> {
+    let v = Vec.with_capacity(dim)
+    let s = seed * 6364136223846793005u64 + 1442695040888963407u64
+    for _ in 0..dim {
+        s = s * 6364136223846793005u64 + 1442695040888963407u64
+        v.push((s >> 40u64).to_f32() / 16777216.0f32)
+    }
+    v
+}
+
+test "compete: hnsw cosine 2000x32" {
+    provide { std.sys.Clock.Live } {
+        let n: u64 = 2000u64
+        let dim: u64 = 32u64
+        let k: u64 = 10u64
+        let qn: u64 = 50u64
+        let data: Vec<f32> = []
+        for i in 0..n { let v = dvec(i + 1u64, dim); for x in v { data.push(x) } }
+        let tbuild = std.time.Timer.start()
+        let idx = Hnsw.new(Config { dim: dim, metric: .Cosine, m: 16u64, ef_construction: 100u64, seed: 42u64, kernel: .Simd })?
+        for i in 0..n { idx.insert(i, data.view_of()[i * dim..i * dim + dim])? }
+        let build_ns = tbuild.elapsed_ns()
+        let queries: Vec<f32> = []
+        let truth_ids: Vec<u64> = []
+        for q in 0..qn {
+            let qv = dvec(900000u64 + q, dim)
+            for x in qv { queries.push(x) }
+            let truth = idx.brute_force(qv.view_of(), k)?
+            for h in truth { truth_ids.push(h.id) }
+        }
+        for ef in [16u64, 32u64, 64u64] {
+            let tq = std.time.Timer.start()
+            let rec: f64 = 0.0
+            for q in 0..qn {
+                let hits = idx.search(queries.view_of()[q * dim..q * dim + dim], k, ef)?
+                let truth_v = Vec.with_capacity(k)
+                for j in 0..k { truth_v.push(Hit { id: truth_ids[q * k + j], score: 0.0f32 }) }
+                rec += recall_at(hits.view_of(), truth_v.view_of())
+            }
+            let qns = tq.elapsed_ns()
+            let qps = qn.to_f64() * 1000000000.0f64 / qns.to_f64()
+            let _ = dbg("compete hnsw cosine n=${n} dim=${dim} ef=${ef} build_ms=${build_ns / 1000000u64} recall@10=${rec / qn.to_f64()} qps=${qps}")
+        }
+    }
+}
