@@ -61,7 +61,7 @@ pub fn Sharded.build(data: [f32], ids: [u64], cfg: Config, nshards: u64) -> Shar
     let which = Vec.with_capacity(nshards)
     for s in 0..nshards { which.push(s) }
     let results = std.tasks.par_map(which.view_of(), { s: u64 => try build_shard(data, ids, cfg, rows, nshards, s) })
-    Vec.drain_with<Result<Hnsw, HnswError>>(move results) { move r =>
+    for r in move results {
         match r {
             .Ok(h) => shards.push(ShardSlot { hnsw: h, out: Vec.with_capacity(16u64), err: 0u8 }),
             .Err(e) => fail e,

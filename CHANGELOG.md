@@ -3,6 +3,13 @@
 All notable changes to trabecule are documented here. Versions follow tags on `main`;
 the package is pre-1.0 and keeps no back-compat layers.
 
+## [0.7.6] — 2026-12-28
+
+### Changed
+- Upgraded to Blood 0.0.26: `std.bytes.Writer` → `Vec<u8>`, `arrow.PrimitiveBuilder<f32>`,
+  shard result draining, `verify` moved to deps; coag repinned to v0.1.1 (`de60d4c`).
+- README/status toolchain pins updated to 0.0.26.
+
 ## [0.7.5] — 2026-12-28
 
 ### Added

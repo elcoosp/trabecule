@@ -2,14 +2,14 @@
 /// the memory-mapped snapshot reader.
 namespace trabecule
 
-priv fn loader_push_str(mut w: std.bytes.Writer, s: str) {
+priv fn loader_push_str(mut w: Vec<u8>, s: str) {
     w.push_u64_le(s.len())
     w.push_bytes(s)
 }
 
 /// Minimal v3 GGUF with a single 2x2 tensor `"emb"` of `dtype` at offset 0.
 priv fn gguf_fixture(dtype: u32) -> Vec<u8> {
-    let w = std.bytes.Writer.new()
+    let w = Vec.new()
     w.push_u32_le(gguf.MAGIC_LE)
     w.push_u32_le(3u32)
     w.push_u64_le(1u64)
@@ -20,7 +20,7 @@ priv fn gguf_fixture(dtype: u32) -> Vec<u8> {
     w.push_u64_le(2u64)
     w.push_u32_le(dtype)
     w.push_u64_le(0u64)
-    for _ in 0..29u64 { w.push_u8(0u8) }
+    for _ in 0..29u64 { w.push(0u8) }
     if dtype == 0u32 {
         w.push_u32_le(std.f32.to_bits(1.0))
         w.push_u32_le(std.f32.to_bits(2.0))
@@ -29,7 +29,7 @@ priv fn gguf_fixture(dtype: u32) -> Vec<u8> {
     } else {
         for _ in 0..4u64 { w.push_u16_le(0u16) }
     }
-    w.into_vec()
+    w
 }
 
 test "loader gguf_matrix reads a named f32 tensor as a row-major matrix" {
@@ -56,7 +56,7 @@ test "loader gguf_matrix refuses missing tensor, non-f32 dtype and malformed byt
 }
 
 priv fn arrow_fixed_fixture() -> std.bytes.Bytes fails { arrow.Error } {
-    let fb = arrow.Float32Builder.with_capacity(6u64)
+    let fb = arrow.PrimitiveBuilder.with_capacity<f32>(6u64)
     fb.append(1.0)
     fb.append(2.0)
     fb.append(3.0)
@@ -86,7 +86,7 @@ test "loader arrow_vectors reads a fixed-size-list f32 column from Arrow IPC fil
 }
 
 test "loader arrow_vectors reads a list f32 column from an Arrow IPC stream" {
-    let fb = arrow.Float32Builder.with_capacity(6u64)
+    let fb = arrow.PrimitiveBuilder.with_capacity<f32>(6u64)
     for v in [1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0] { fb.append(v) }
     let item = arrow.Field.new("item", .Float32, false)
     let ob = std.bytes.Bytes.new()
@@ -149,7 +149,7 @@ test "loader mmap path reads a store snapshot through ReadMap" {
 
 
 priv fn ld_gguf_dims_fixture(dim0: u64, dim1: u64) -> Vec<u8> {
-    let w = std.bytes.Writer.new()
+    let w = Vec.new()
     w.push_u32_le(gguf.MAGIC_LE)
     w.push_u32_le(3u32)
     w.push_u64_le(1u64)
@@ -160,9 +160,9 @@ priv fn ld_gguf_dims_fixture(dim0: u64, dim1: u64) -> Vec<u8> {
     w.push_u64_le(dim1)
     w.push_u32_le(0u32)
     w.push_u64_le(0u64)
-    for _ in 0..29u64 { w.push_u8(0u8) }
+    for _ in 0..29u64 { w.push(0u8) }
     for _ in 0..4u64 { w.push_u32_le(0u32) }
-    w.into_vec()
+    w
 }
 
 test "loader refuses hostile gguf extents and truncated arrow bytes" {

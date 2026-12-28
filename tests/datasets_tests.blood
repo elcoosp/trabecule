@@ -1,13 +1,13 @@
 /// Dataset tests: tiny in-memory `.fvecs` / `.ivecs` fixtures, shape refusal and truncation.
 namespace trabecule
 
-priv fn ds_push_f32_le(mut w: std.bytes.Writer, x: f32) {
+priv fn ds_push_f32_le(mut w: Vec<u8>, x: f32) {
     w.push_u32_le(std.f32.to_bits(x))
 }
 
 /// Two 3-d vectors: (1, 2, 3) and (-4, 0.5, 6).
 priv fn fvecs_fixture() -> Vec<u8> {
-    let w = std.bytes.Writer.new()
+    let w = Vec.new()
     w.push_u32_le(3u32)
     ds_push_f32_le(mut w, 1.0f32)
     ds_push_f32_le(mut w, 2.0f32)
@@ -16,19 +16,19 @@ priv fn fvecs_fixture() -> Vec<u8> {
     ds_push_f32_le(mut w, -4.0f32)
     ds_push_f32_le(mut w, 0.5f32)
     ds_push_f32_le(mut w, 6.0f32)
-    w.into_vec()
+    w
 }
 
 /// Two 2-id ground-truth rows: [7, 9] and [3, 1].
 priv fn ivecs_fixture() -> Vec<u8> {
-    let w = std.bytes.Writer.new()
+    let w = Vec.new()
     w.push_u32_le(2u32)
     w.push_u32_le(7u32)
     w.push_u32_le(9u32)
     w.push_u32_le(2u32)
     w.push_u32_le(3u32)
     w.push_u32_le(1u32)
-    w.into_vec()
+    w
 }
 
 test "datasets read_fvecs reads a two-vector fixture" {
@@ -89,15 +89,15 @@ test "datasets read_ivecs reads a two-row fixture and refuses truncation" {
 
 
 test "datasets refuse huge declared dimensions in short buffers" {
-    let w = std.bytes.Writer.new()
+    let w = Vec.new()
     w.push_u32_le(2147483647u32)
     w.push_u32_le(0u32)
-    let fv = w.into_vec()
+    let fv = w
     assert (try read_fvecs(fv.view_of())) is .Err(.Truncated)
     assert (try read_ivecs_table(fv.view_of())) is .Err(.Truncated)
-    let w2 = std.bytes.Writer.new()
+    let w2 = Vec.new()
     w2.push_u32_le(2147483647u32)
-    let hdr = w2.into_vec()
+    let hdr = w2
     assert (try read_fvecs(hdr.view_of())) is .Err(.Truncated)
     assert (try read_ivecs(hdr.view_of())) is .Err(.Truncated)
 }

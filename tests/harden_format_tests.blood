@@ -154,7 +154,7 @@ test "harden store empty index round-trips and hashes consistently" {
 }
 
 priv fn hf_gguf_bytes(dim0: u64, dim1: u64, dtype: u32) -> Vec<u8> {
-    let w = std.bytes.Writer.new()
+    let w = Vec.new()
     w.push_u32_le(gguf.MAGIC_LE)
     w.push_u32_le(3u32)
     w.push_u64_le(1u64)
@@ -166,13 +166,13 @@ priv fn hf_gguf_bytes(dim0: u64, dim1: u64, dtype: u32) -> Vec<u8> {
     w.push_u64_le(dim1)
     w.push_u32_le(dtype)
     w.push_u64_le(0u64)
-    for _ in 0..29u64 { w.push_u8(0u8) }
+    for _ in 0..29u64 { w.push(0u8) }
     for _ in 0..4u64 { w.push_u32_le(0u32) }
-    w.into_vec()
+    w
 }
 
 priv fn hf_gguf_custom(n_dims: u32, dims: [u64], dtype: u32, data_words: u64) -> Vec<u8> {
-    let w = std.bytes.Writer.new()
+    let w = Vec.new()
     w.push_u32_le(gguf.MAGIC_LE)
     w.push_u32_le(3u32)
     w.push_u64_le(1u64)
@@ -183,13 +183,13 @@ priv fn hf_gguf_custom(n_dims: u32, dims: [u64], dtype: u32, data_words: u64) ->
     for d in dims { w.push_u64_le(d) }
     w.push_u32_le(dtype)
     w.push_u64_le(0u64)
-    for _ in 0..29u64 { w.push_u8(0u8) }
+    for _ in 0..29u64 { w.push(0u8) }
     for _ in 0..data_words { w.push_u32_le(0u32) }
-    w.into_vec()
+    w
 }
 
 priv fn hf_arrow_fixture() -> std.bytes.Bytes fails { arrow.Error } {
-    let fb = arrow.Float32Builder.with_capacity(4u64)
+    let fb = arrow.PrimitiveBuilder.with_capacity<f32>(4u64)
     for v in [1.0f32, 2.0, 3.0, 4.0] { fb.append(v) }
     let item = arrow.Field.new("item", .Float32, false)
     let fsl = arrow.Array.FixedSizeList(
@@ -245,14 +245,14 @@ test "harden loaders refuse hostile gguf shapes and truncated arrow bytes" {
 }
 
 test "harden datasets refuse huge declared dimensions without reading past the buffer" {
-    let w = std.bytes.Writer.new()
+    let w = Vec.new()
     w.push_u32_le(2147483647u32)
     w.push_u32_le(0u32)
-    let fv = w.into_vec()
+    let fv = w
     assert (try read_fvecs(fv.view_of())) is .Err(.Truncated)
     assert (try read_ivecs_table(fv.view_of())) is .Err(.Truncated)
-    let w2 = std.bytes.Writer.new()
+    let w2 = Vec.new()
     w2.push_u32_le(2147483647u32)
-    let only_header = w2.into_vec()
+    let only_header = w2
     assert (try read_fvecs(only_header.view_of())) is .Err(.Truncated)
 }
