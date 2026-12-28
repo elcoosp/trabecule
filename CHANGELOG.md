@@ -1,0 +1,83 @@
+# Changelog
+
+All notable changes to trabecule are documented here. Versions follow tags on `main`;
+the package is pre-1.0 and keeps no back-compat layers.
+
+## [0.7.5] — 2026-12-28
+
+### Added
+- HNSW SIMD cosine search caches per-row inverse norms and computes the query inverse norm once
+  per descent/beam, replacing three SIMD passes with one dot pass.
+- Competitor brief (`bench/competitors.md`) covering BloodDB, sic and gyrase, plus the local
+  `bench/compete_tests.blood` harness.
+- `docs/THREAT_MODEL.md` and this changelog.
+- Non-blocking `halyard plan` CI job scaffold (currently gated off pending prebuilt binary).
+
+### Changed
+- README/badges standardized; docs and status refreshed for 152 tests.
+
+## [0.7.4] — 2026-12-28
+
+### Changed
+- Repinned `glotte` to v0.4.0 (15 locales, HTML-safe MF2, catalogue JSON, currency/units).
+
+## [0.7.3] — 2026-12-28
+
+### Changed
+- Repinned `glotte` to v0.3.0 (compact/unit styles, zone names, collation performance).
+
+## [0.7.2] — 2026-12-27
+
+### Added
+- `TextIndex` breaks equal-score hits by CLDR collation and `sort_localized` locale sorting;
+  `tests/glotte_tests.blood`.
+
+## [0.7.1] — 2026-12-27
+
+### Added
+- `src/collab.blood` fibrine CRDT text bridge: `embed_text`, `index_texts`, `search_texts`,
+  `TextHit`, `TextIndex`; `tests/fibrine_tests.blood`.
+
+## [0.7.0] — 2026-12-27
+
+### Added
+- `coag` dogfood targets (`HnswIndexTarget`, `Scalar8Target`, `DecodeTarget`), 512-exec CI gate
+  with ledger ratchet, long 20k-exec campaigns and fixes for snapshot kernel persistence
+  (`StoreError.BadKernel`) and layer-0 reachability under pruning.
+
+## [0.6.1] — 2026-12-27
+
+### Changed
+- Checked accessors (`Option`) replace trapping getters across codecs; hardening residuals closed.
+
+## [0.6.0] — 2026-12-27
+
+### Added
+- Hardening swarm on Blood 0.0.25: hostile-byte decoders, numeric total-order, HNSW reachability
+  and capacity guards, search/batch/shape overflow fixes, regression tests.
+
+## [0.5.0] — 2026-12-26
+
+### Changed
+- Search-loop round 2: direct slot scan, hoisted state and combined updates (+1.20x–1.28x QPS).
+
+## [0.4.0] — 2026-12-26
+
+### Added
+- Comptime SIMD kernel default, datasets loaders, filtered search and batch query paths.
+
+## [0.3.0] — 2026-12-26
+
+### Added
+- `datasets.blood` fvecs/ivecs readers and cross-host goldens.
+
+## [0.2.0] — 2026-12-25
+
+### Added
+- `pq.blood` product quantization on `pkg/kmeans`, IVF and OPQ codecs.
+
+## [0.1.0] — 2026-12-25
+
+### Added
+- Initial HNSW implementation over `blas.Blas`/`pkg/verify`/`pkg/kmeans` on flat SoA buffers,
+  SQ8 and `TRAB v1` snapshots.

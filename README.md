@@ -278,5 +278,7 @@ Questions and bug reports: open an issue on [GitHub](https://github.com/elcoosp/
 - [bench/](bench/) — ledgers for siftsmall, the SIFT1M prefix, the hnswlib/USearch differential, the SIMD kernel and QPS round 2, insert performance, sharding, OPQ and the JSONL recall ledger.
 - [SLO.md](docs/SLO.md) — each `slo.toml` gate mapped to its evidence file.
 - [HARDENING.md](docs/HARDENING.md) — bug hunt and security fixes, with their regression tests.
+- [THREAT_MODEL.md](docs/THREAT_MODEL.md) — trust boundaries, hostile-input controls and limits.
+- [CHANGELOG.md](CHANGELOG.md) — release history.
 - [goldens/README.md](goldens/README.md) — cross-host golden digests (distances, snapshot fixture, SQ8/PQ codes, BLAKE3).
 - [web/README.md](web/README.md) · [wasm/README.md](wasm/README.md) — the browser demo and wasm build recipe.
