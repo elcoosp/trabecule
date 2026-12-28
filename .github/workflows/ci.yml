@@ -28,12 +28,12 @@ jobs:
       - run: blood test
 
   halyard:
-    if: ${{ false }}
     runs-on: ubuntu-latest
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0, fetch-tags: true }
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo install --git https://github.com/elcoosp/halyard --branch feat/blood-ecosystem halyard-cli
-      - run: halyard plan --format json > halyard-plan.json
+      - name: Install halyard
+        run: curl -LsSf https://github.com/elcoosp/halyard/releases/latest/download/halyard-install.sh | sh
+      - name: Dogfood halyard plan
+        run: halyard plan --format json > halyard-plan.json
