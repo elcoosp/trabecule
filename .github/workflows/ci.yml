@@ -26,3 +26,13 @@ jobs:
       - run: blood check
       - run: blood lint .
       - run: blood test
+
+  halyard:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0, fetch-tags: true }
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo install --git https://github.com/elcoosp/halyard --branch feat/blood-ecosystem halyard-cli
+      - run: halyard plan --format json > halyard-plan.json
