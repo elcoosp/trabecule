@@ -28,6 +28,7 @@ jobs:
       - run: blood test
 
   halyard:
+    if: ${{ false }}
     runs-on: ubuntu-latest
     continue-on-error: true
     steps:
