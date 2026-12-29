@@ -241,3 +241,9 @@ timer, and reports **median of 5 runs** plus min/max for ef 16/32/64. Publish on
 recall@10 increases and median QPS decreases with ef; record the observed `load1` with the
 result. If the guard refuses (load >= 8), write the slot down as blocked and keep the prior
 clean numbers as the claim.
+
+### 03:14 quiet-window slot — blocked
+
+Observed `load1 = 17.98` (`uptime`: 17.98 17.13 16.13) at slot time, above the <8 rule.
+No timing was published; the harness command was not trusted under this load. The slot is
+recorded as blocked and the prior clean Round 2 numbers remain the claim.
