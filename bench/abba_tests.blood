@@ -1,0 +1,77 @@
+/// ABBA interleaved microbenchmark for the SIMD cosine norm-cache change:
+/// A = three-pass `distance_simd(.Cosine, q, row)`, B = one dot pass with precomputed inverse norms.
+/// Run: `blood test bench/abba_tests.blood -k abba --timeout=600 --show-output`
+namespace trabecule
+
+@overflow(wrap)
+priv fn avec(seed: u64, dim: u64) -> Vec<f32> {
+    let v = Vec.with_capacity(dim)
+    let s = seed * 6364136223846793005u64 + 1442695040888963407u64
+    for _ in 0..dim {
+        s = s * 6364136223846793005u64 + 1442695040888963407u64
+        v.push((s >> 40u64).to_f32() / 16777216.0f32)
+    }
+    v
+}
+
+priv fn ainv(x: [f32]) -> f32 {
+    let s: f32 = 0.0
+    for v in x { s += v * v }
+    if s <= 0.0f32 { 0.0f32 } else { 1.0f32 / s.sqrt() }
+}
+
+test "abba: cosine simd cached vs uncached" {
+    provide { std.sys.Clock.Live } {
+        let n: u64 = 2000u64
+        let dim: u64 = 32u64
+        let reps: u64 = 400u64
+        let q = avec(99991u64, dim)
+        let data: Vec<f32> = []
+        let invs: Vec<f32> = []
+        for i in 0..n {
+            let v = avec(i + 1u64, dim)
+            invs.push(ainv(v.view_of()))
+            for x in v { data.push(x) }
+        }
+        let qinv = ainv(q.view_of())
+        let rows = data.view_of()
+        let qv = q.view_of()
+        let a_ns = Vec.with_capacity(5u64)
+        let b_ns = Vec.with_capacity(5u64)
+        // warm-up
+        let wa: f32 = 0.0
+        for i in 0..n { wa += distance_simd(.Cosine, qv, rows[i * dim..i * dim + dim]) }
+        let wb: f32 = 0.0
+        for i in 0..n { wb += total_d(1.0f32 - dot_simd(qv, rows[i * dim..i * dim + dim]) * qinv * invs[i]) }
+        if wa == -12345.0f32 { let _ = dbg("never") }
+        if wb == -12345.0f32 { let _ = dbg("never") }
+        for p in 0..5u64 {
+            let t1 = std.time.Timer.start()
+            let sa: f32 = 0.0
+            for _ in 0..reps { for i in 0..n { sa += distance_simd(.Cosine, qv, rows[i * dim..i * dim + dim]) } }
+            let a1 = t1.elapsed_ns()
+            let sa2: f32 = 0.0
+            let t2 = std.time.Timer.start()
+            let sb: f32 = 0.0
+            for _ in 0..reps { for i in 0..n { sb += total_d(1.0f32 - dot_simd(qv, rows[i * dim..i * dim + dim]) * qinv * invs[i]) } }
+            let b1 = t2.elapsed_ns()
+            let t3 = std.time.Timer.start()
+            let sb2: f32 = 0.0
+            for _ in 0..reps { for i in 0..n { sb2 += total_d(1.0f32 - dot_simd(qv, rows[i * dim..i * dim + dim]) * qinv * invs[i]) } }
+            let b2 = t3.elapsed_ns()
+            let t4 = std.time.Timer.start()
+            let sa3: f32 = 0.0
+            for _ in 0..reps { for i in 0..n { sa3 += distance_simd(.Cosine, qv, rows[i * dim..i * dim + dim]) } }
+            let a2 = t4.elapsed_ns()
+            if sa + sa2 + sa3 == -12345.0f32 { let _ = dbg("never") }
+            if sb + sb2 == -12345.0f32 { let _ = dbg("never") }
+            a_ns.push(a1 + a2)
+            b_ns.push(b1 + b2)
+            let _ = dbg("abba pair=${p} a_ns=${a1 + a2} b_ns=${b1 + b2} speedup=${(a1 + a2).to_f64() / (b1 + b2).to_f64()}")
+        }
+        let total_a: u64 = 0u64
+        let total_b: u64 = 0u64
+        for i in 0..5u64 { total_a += a_ns[i]; total_b += b_ns[i] }
+        let _ = dbg("abba aggregate speedup=${total_a.to_f64() / total_b.to_f64()}")
+    }
+}

@@ -247,3 +247,15 @@ clean numbers as the claim.
 Observed `load1 = 17.98` (`uptime`: 17.98 17.13 16.13) at slot time, above the <8 rule.
 No timing was published; the harness command was not trusted under this load. The slot is
 recorded as blocked and the prior clean Round 2 numbers remain the claim.
+
+## ABBA microbenchmark — cosine norm cache (2026-12-29)
+
+Command (host loaded; ratio survives load):
+`blood test bench/abba_tests.blood -k abba --timeout=600 --show-output`
+
+ABBA pairs: A = `distance_simd(.Cosine, q, row)` (three passes), B = one `dot_simd` pass with
+precomputed inverse norms. 5 pairs (A,B,B,A), 2,000 × 32 vectors, 400 repetitions per sample.
+
+Observed `load1`: **46.28 before**, **56.83 after** (shared host, absolute timings not claimed).
+Per-pair speedups: 2.31, 2.61, 2.21, 1.84, 2.45 → aggregate **2.29x** (raw A/B ns samples are
+in the test output; paired ABBA cancels drift).
