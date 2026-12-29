@@ -21,8 +21,7 @@ the package is pre-1.0 and keeps no back-compat layers.
 ### Added
 - HNSW SIMD cosine search caches per-row inverse norms and computes the query inverse norm once
   per descent/beam, replacing three SIMD passes with one dot pass.
-- Competitor brief (`bench/competitors.md`) covering BloodDB, sic and gyrase, plus the local
-  `bench/compete_tests.blood` harness.
+- Local `bench/compete_tests.blood` benchmark harness.
 - `docs/THREAT_MODEL.md` and this changelog.
 - Non-blocking `halyard plan` CI job scaffold (currently gated off pending prebuilt binary).
 

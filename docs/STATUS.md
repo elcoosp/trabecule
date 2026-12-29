@@ -181,6 +181,5 @@ blood run main                                             # bench/run.blood, wr
   `blas.Ref` scalar path): profile the allocation sites in `select_heuristic` and the
   mutual-link loop first.
 
-- **2026-12-28 — v0.7.5.** Competitor brief (BloodDB, sic, gyrase) in `bench/competitors.md`;
-  BloodDB's inverse-norm caching adopted for HNSW SIMD cosine (one dot pass instead of three).
-  Non-blocking `halyard plan` CI job added. 153/153 tests, lint 0.
+- **2026-12-28 — v0.7.5.** HNSW SIMD cosine inverse-norm caching (one dot pass instead of
+  three); non-blocking `halyard plan` CI job added. 153/153 tests, lint 0.
