@@ -1,6 +1,6 @@
 ---
 project: trabecule
-version: 0.7.7
+version: 0.7.8
 updated: 2026-12-28
 toolchain: 0.0.26
 overall: partial
@@ -48,7 +48,7 @@ milestones:
   - id: W10
     status: done
     gate: "hostile-input fuzz, numeric policy, HNSW invariants, secondary indexes, alloc gates; toolchain 0.0.25"
-    evidence: "tests/harden_format_tests.blood, harden_numeric_tests, hardening_hnsw_tests, harden_search_tests, harden_alloc_tests, coag_tests, fibrine_tests, thrombin_tests, glotte_tests; 153/153 tests on 0.0.25; docs/HARDENING.md"
+    evidence: "tests/harden_format_tests.blood, harden_numeric_tests, hardening_hnsw_tests, harden_search_tests, harden_alloc_tests, coag_tests, fibrine_tests, thrombin_tests, glotte_tests; 156/156 tests on 0.0.25; docs/HARDENING.md"
     agent_days: 3
   - id: W9
     status: done
@@ -79,7 +79,7 @@ blood run main                                             # bench/run.blood, wr
 | --- | --- | --- |
 | type + ownership | `blood check` | ok |
 | lint | `blood lint .` | `ok: 0 lint findings` (`blood-lint.json` allows `unwired_export` for library API) |
-| unit/integration | `blood test` (0.0.26) | `passed=153 failed=0 refused=0` |
+| unit/integration | `blood test` (0.0.26) | `passed=156 failed=0 refused=0` |
 | measured ledger | `blood test ledger_tests.blood -k ledger --show-output` | recall@10 1.0 at ef=16/32/64 on 800x16; 1.4k-3.1k QPS native |
 | warm zero-alloc | `blood test hnsw.blood -k budget` | pass (`@budget(max_heap_allocs: 0)`) |
 | model proof | `blood test verify_model_tests.blood` | 3 pass (Proved, Caught, Proved) |
@@ -182,4 +182,4 @@ blood run main                                             # bench/run.blood, wr
   mutual-link loop first.
 
 - **2026-12-28 — v0.7.5.** HNSW SIMD cosine inverse-norm caching (one dot pass instead of
-  three); non-blocking `halyard plan` CI job added. 153/153 tests, lint 0.
+  three); non-blocking `halyard plan` CI job added. 156/156 tests, lint 0.

@@ -149,3 +149,29 @@ test "maxsim rerank orders multi-vector docs and keeps top k" {
     assert both[1].id == 20u64
     assert (both[1].score - 0.4f32).abs() < 1.0e-4f32
 }
+
+test "filtered cosine simd matches exact scan with norm cache" {
+    let idx = Hnsw.new(Config { dim: 4u64, metric: .Cosine, m: 4u64, ef_construction: 16u64, seed: 5u64, kernel: .Simd })?
+    idx.insert(1u64, [1.0f32, 0.0, 0.0, 0.0])?
+    idx.insert(2u64, [0.0f32, 1.0, 0.0, 0.0])?
+    idx.insert(3u64, [1.0f32, 1.0, 0.0, 0.0])?
+    idx.insert(4u64, [0.0f32, 0.0, 0.0, 0.0])?
+    idx.insert(5u64, [0.0f32, 0.0, 1.0, 0.0])?
+    let allow = Allow.all(idx.len())
+    allow.set(4u64)
+    let q: [f32; 4] = [0.9f32, 0.1, 0.0, 0.0]
+    let exact = idx.search_filtered_scan(q, 3u64, allow)?
+    let out = Vec.with_capacity(3u64)
+    idx.search_filtered(q, 3u64, 32u64, allow, mut out)?
+    assert out.len() == exact.len()
+    for i in 0..out.len() {
+        assert out[i].id == exact[i].id
+        assert (out[i].score - exact[i].score).abs() < 1.0e-5f32
+    }
+    let zq: [f32; 4] = [0.0f32, 0.0, 0.0, 0.0]
+    let zexact = idx.search_filtered_scan(zq, 5u64, allow)?
+    let zout = Vec.with_capacity(5u64)
+    idx.search_filtered(zq, 5u64, 32u64, allow, mut zout)?
+    assert zout.len() == zexact.len()
+    for h in zout { assert h.score == 1.0f32 }
+}

@@ -71,9 +71,12 @@ pub fn Allow.from_tags(h: Hnsw, tags: [u64], require: u64) -> Allow {
     a
 }
 
-priv fn flt_dist(h: Hnsw, q: [f32], node: u32) -> f32 {
+priv fn flt_dist(h: Hnsw, q: [f32], node: u32, qinv: f32) -> f32 {
     let base = node.to_u64() * h.dim
     let row = h.vectors.view_of()[base..base + h.dim]
+    if h.kernel == .Simd && h.metric == .Cosine {
+        return cos_cached(q, row, qinv, h.inv_norms[node.to_u64()])
+    }
     distance_simd(h.metric, q, row)
 }
 
@@ -168,11 +171,12 @@ pub fn Hnsw.search_filtered(h: Hnsw, query: [f32], k: u64, ef: u64, allow: Allow
     if query.len() != h.dim { fail HnswError.DimMismatch { expected: h.dim, actual: query.len() } }
     if k == 0u64 { return }
     if h.entry is .None { return }
+    let qinv = if h.kernel == .Simd && h.metric == .Cosine { inv_norm(query) } else { 0.0f32 }
     let ep = h.entry ?? 0u32
     let cur = ep
     let layer = h.max_level
     while layer > 0u64 {
-        let cur_d = flt_dist(h, query, cur)
+        let cur_d = flt_dist(h, query, cur, qinv)
         loop (moved: bool = true) {
             if !moved { break }
             let best = cur
@@ -180,7 +184,7 @@ pub fn Hnsw.search_filtered(h: Hnsw, query: [f32], k: u64, ef: u64, allow: Allow
             let s = h.head(cur, layer)
             while s != NONE {
                 let nb = h.slot_to[s.to_u64()]
-                let d = flt_dist(h, query, nb)
+                let d = flt_dist(h, query, nb, qinv)
                 if d < best_d {
                     best_d = d
                     best = nb
@@ -203,7 +207,7 @@ pub fn Hnsw.search_filtered(h: Hnsw, query: [f32], k: u64, ef: u64, allow: Allow
     let ch_d = Vec.with_capacity(heap_cap)
     let rh_id = Vec.with_capacity(heap_cap)
     let rh_d = Vec.with_capacity(heap_cap)
-    let ep_d = flt_dist(h, query, cur)
+    let ep_d = flt_dist(h, query, cur, qinv)
     flt_heap_push_min(mut ch_id, mut ch_d, cur, ep_d)
     if allow.has(cur.to_u64()) && h.deleted[cur.to_u64()] == 0u8 {
         flt_heap_push_max(mut rh_id, mut rh_d, cur, ep_d)
@@ -218,7 +222,7 @@ pub fn Hnsw.search_filtered(h: Hnsw, query: [f32], k: u64, ef: u64, allow: Allow
             let nb = h.slot_to[s.to_u64()]
             if visited[nb.to_u64()] == 0u8 {
                 visited[nb.to_u64()] = 1u8
-                let d = flt_dist(h, query, nb)
+                let d = flt_dist(h, query, nb, qinv)
                 let keep = rh_id.len() < ef_eff || d < rh_d[0]
                 if keep {
                     flt_heap_push_min(mut ch_id, mut ch_d, nb, d)
@@ -262,12 +266,13 @@ pub fn Hnsw.search_filtered_scan(h: Hnsw, query: [f32], k: u64, allow: Allow) ->
     let n = h.ids.len()
     let out = Vec.with_capacity(if k < n { k } else { n })
     if k == 0u64 { return out }
+    let qinv = if h.kernel == .Simd && h.metric == .Cosine { inv_norm(query) } else { 0.0f32 }
     let nodes = Vec.with_capacity(n)
     let ds = Vec.with_capacity(n)
     for i in 0..n {
         if allow.has(i) && h.deleted[i] == 0u8 {
             nodes.push(i.to_u32())
-            ds.push(flt_dist(h, query, i.to_u32()))
+            ds.push(flt_dist(h, query, i.to_u32(), qinv))
         }
     }
     let m = nodes.len()

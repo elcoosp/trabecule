@@ -254,3 +254,26 @@ test "cosine SIMD norm cache preserves zero-norm and NaN semantics" {
     let ns = idx.search(nan_q, 4u64, 8u64)?
     assert ns.len() == 4u64
 }
+
+test "cosine norm cache falls back for overflowing or non-finite norms" {
+    let idx = Hnsw.new(Config { dim: 4u64, metric: .Cosine, m: 4u64, ef_construction: 8u64, seed: 8u64, kernel: .Simd })?
+    idx.insert(1u64, [std.f32.INFINITY, 0.0, 0.0, 0.0])?
+    idx.insert(2u64, [1.0f32, 0.0, 0.0, 0.0])?
+    let q: [f32; 4] = [1.0f32, 0.0, 0.0, 0.0]
+    let b = idx.brute_force(q, 2u64)?
+    let saw_inf: bool = false
+    for h in b { if h.score == std.f32.INFINITY { saw_inf = true } }
+    assert saw_inf
+    let allow = Allow.all(idx.len())
+    let f = idx.search_filtered_scan(q, 2u64, allow)?
+    let f_inf: bool = false
+    for h in f { if h.score == std.f32.INFINITY { f_inf = true } }
+    assert f_inf
+    let huge: f32 = 1.0e20f32
+    let hidx = Hnsw.new(Config { dim: 4u64, metric: .Cosine, m: 4u64, ef_construction: 8u64, seed: 9u64, kernel: .Simd })?
+    hidx.insert(1u64, [huge, huge, huge, huge])?
+    let hq: [f32; 4] = [1.0f32, 0.0, 0.0, 0.0]
+    let hb = hidx.brute_force(hq, 1u64)?
+    assert hb.len() == 1u64
+    assert std.f32.is_finite(hb[0].score) || hb[0].score == std.f32.INFINITY
+}

@@ -373,18 +373,18 @@ priv fn link_has(h: Hnsw, node: u32, layer: u64, nb: u32) -> bool {
 priv fn inv_norm(x: [f32]) -> f32 {
     let s: f32 = 0.0
     for v in x { s += v * v }
-    if std.f32.is_nan(s) { return s }
-    if s <= 0.0f32 || s == std.f32.INFINITY { return 0.0f32 }
+    if std.f32.is_nan(s) || s == std.f32.INFINITY { return std.f32.NAN }
+    if s <= 0.0f32 { return 0.0f32 }
     1.0f32 / s.sqrt()
 }
 
 /// Cosine distance from precomputed inverse norms: one dot pass instead of three SIMD passes,
 /// matching [[cosine_simd]]'s canonicalisation (NaN to `+inf`, zero-norm inputs at `1`).
 priv fn cos_cached(q: [f32], row: [f32], qinv: f32, rinv: f32) -> f32 {
-    if std.f32.is_nan(qinv) || std.f32.is_nan(rinv) { return std.f32.INFINITY }
+    if std.f32.is_nan(qinv) || std.f32.is_nan(rinv) { return distance_simd(.Cosine, q, row) }
     if qinv <= 0.0f32 || rinv <= 0.0f32 { return 1.0f32 }
     let d = dot_simd(q, row)
-    if d == std.f32.INFINITY { return std.f32.INFINITY }
+    if d == std.f32.INFINITY { return distance_simd(.Cosine, q, row) }
     total_d(1.0f32 - d * qinv * rinv)
 }
 
