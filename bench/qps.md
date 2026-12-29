@@ -225,3 +225,19 @@ blood test bench/compete_tests.blood -k compete --timeout=600 --show-output
 
 A valid run must show recall@10 increasing with ef and QPS decreasing with ef; reject the
 run if either monotonicity check fails.
+
+## Quiet-host window — armed harness (2026-12-29 03:00 Europe/Paris)
+
+Command to run in the 2-minute slot, from the repo root:
+
+```sh
+load1=$(sysctl -n vm.loadavg | awk '{print $2}'); echo "load1=${load1}"; \
+  [ "${load1%.*}" -lt 8 ] && \
+  blood test bench/compete_tests.blood -k compete --timeout=600 --show-output
+```
+
+The harness builds 2,000 × 32 cosine HNSW once, precomputes brute-force truth outside the
+timer, and reports **median of 5 runs** plus min/max for ef 16/32/64. Publish only when
+recall@10 increases and median QPS decreases with ef; record the observed `load1` with the
+result. If the guard refuses (load >= 8), write the slot down as blocked and keep the prior
+clean numbers as the claim.
