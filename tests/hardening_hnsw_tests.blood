@@ -227,3 +227,30 @@ test "u32 node and slot ceilings are checked at the boundary" {
     assert !fits_u32_index(4294967296u64)
     assert !fits_u32_index(u64.MAX)
 }
+
+test "cosine SIMD norm cache preserves zero-norm and NaN semantics" {
+    let dim: u64 = 4u64
+    let idx = Hnsw.new(Config { dim: dim, metric: .Cosine, m: 4u64, ef_construction: 8u64, seed: 7u64, kernel: .Simd })?
+    idx.insert(1u64, [0.0f32, 0.0, 0.0, 0.0])?
+    idx.insert(2u64, [1.0f32, 0.0, 0.0, 0.0])?
+    idx.insert(3u64, [0.0f32, 1.0, 0.0, 0.0])?
+    idx.insert(4u64, [1.0f32, 1.0, 0.0, 0.0])?
+    let zero_q: [f32; 4] = [0.0f32, 0.0, 0.0, 0.0]
+    let z = idx.brute_force(zero_q, 4u64)?
+    for h in z {
+        assert std.f32.is_finite(h.score)
+        assert h.score == 1.0f32
+    }
+    let zs = idx.search(zero_q, 4u64, 8u64)?
+    assert zs.len() == 4u64
+    for h in zs {
+        assert std.f32.is_finite(h.score)
+        assert h.score == 1.0f32
+    }
+    let nan_q: [f32; 4] = [std.f32.NAN, 0.0, 0.0, 0.0]
+    let nb = idx.brute_force(nan_q, 4u64)?
+    assert nb.len() == 4u64
+    for h in nb { assert h.score == std.f32.INFINITY }
+    let ns = idx.search(nan_q, 4u64, 8u64)?
+    assert ns.len() == 4u64
+}

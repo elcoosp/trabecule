@@ -3,6 +3,12 @@
 All notable changes to trabecule are documented here. Versions follow tags on `main`;
 the package is pre-1.0 and keeps no back-compat layers.
 
+## [0.7.7] — 2026-12-29
+
+### Added
+- Regression test for SIMD cosine inverse-norm caching on zero-norm and NaN queries.
+- 20k-exec coag campaigns on scalar8 seed 8008 and decode/scalar8/HNSW ledgers updated.
+
 ## [0.7.6] — 2026-12-28
 
 ### Changed
