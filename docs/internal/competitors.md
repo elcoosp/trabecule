@@ -1,5 +1,7 @@
 # Competitor brief — trabecule vs BloodDB / sic / gyrase
 
+> INTERNAL: not published in the docs site. Kept under `docs/internal/` so the docs generator skips it.
+
 Scope: read the three competitor repos from temporary clones under `/tmp/comp` (never copied
 into this repo), reproduce what could be reproduced locally, and adopt the parts that genuinely
 improve trabecule. Host: macOS arm64 (Apple Silicon). Measurements on this shared host were
