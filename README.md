@@ -1,3 +1,5 @@
+[![BloodPkg](https://bloodpkg.org/badge/elcoosp/trabecule.svg)](https://bloodpkg.org/pkg/elcoosp/trabecule/)
+
 <div align="center">
   <img src="https://cdn.jsdelivr.net/gh/elcoosp/trabecule@main/docs/logo.png" alt="trabecule logo" width="300"/>
   <p>
