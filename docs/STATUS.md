@@ -101,7 +101,6 @@ blood run main                                             # bench/run.blood, wr
 | QPS round 2 | `bench/qps.md` Round 2 | +1.20x-1.28x sequential, batch 29,249 QPS at ef 40 (10 workers) |
 | verify 4-node | `blood test verify_model_tests.blood` | Proved on 41 / 64 states, 3 mutants Caught |
 | SLO | `blood test slo_tests.blood` | gates in slo.toml parse and evaluate |
-| competitor brief | `bench/competitors.md` | BloodDB exact scan 1.38 ms p50 10k×768; sic/gyrase not comparable; inverse-norm caching added to HNSW cosine |
 
 ## Handoff log
 
