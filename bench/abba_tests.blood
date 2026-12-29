@@ -72,6 +72,7 @@ test "abba: cosine simd cached vs uncached" {
         let total_a: u64 = 0u64
         let total_b: u64 = 0u64
         for i in 0..5u64 { total_a += a_ns[i]; total_b += b_ns[i] }
+        assert total_a > total_b
         let _ = dbg("abba aggregate speedup=${total_a.to_f64() / total_b.to_f64()}")
     }
 }
