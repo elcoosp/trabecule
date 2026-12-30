@@ -1,8 +1,8 @@
 ---
 project: trabecule
-version: 0.7.8
+version: 0.7.9
 updated: 2026-12-28
-toolchain: 0.0.26
+toolchain: 0.0.28
 overall: partial
 milestones:
   - id: W0
@@ -79,7 +79,7 @@ blood run main                                             # bench/run.blood, wr
 | --- | --- | --- |
 | type + ownership | `blood check` | ok |
 | lint | `blood lint .` | `ok: 0 lint findings` (`blood-lint.json` allows `unwired_export` for library API) |
-| unit/integration | `blood test` (0.0.26) | `passed=156 failed=0 refused=0` |
+| unit/integration | `blood test` (0.0.28) | `passed=156 failed=0 refused=0` |
 | measured ledger | `blood test ledger_tests.blood -k ledger --show-output` | recall@10 1.0 at ef=16/32/64 on 800x16; 1.4k-3.1k QPS native |
 | warm zero-alloc | `blood test hnsw.blood -k budget` | pass (`@budget(max_heap_allocs: 0)`) |
 | model proof | `blood test verify_model_tests.blood` | 3 pass (Proved, Caught, Proved) |

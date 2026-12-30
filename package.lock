@@ -4,9 +4,9 @@ Lock {
       name: "arrow"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.0.26"
-      commit: "5e39bf1df33b6f948a10ad29dc8060682bf0233d"
-      hash: "blake3:a8ea05f55e9b9e572858c77a126e841934833148e3d2f87cbedb90a73eafb2b1"
+      ref: "refs/tags/v0.0.28"
+      commit: "c3b7430d145ebedb7248e0b92a86780d14c8c211"
+      hash: "blake3:7cde5729787e5d2393cf29027c6b9270bd39356be07ef1451133431db8899bee"
       path: "pkg/arrow"
       deps: ["lz4"]
     }
@@ -14,18 +14,18 @@ Lock {
       name: "blas"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.0.26"
-      commit: "5e39bf1df33b6f948a10ad29dc8060682bf0233d"
+      ref: "refs/tags/v0.0.28"
+      commit: "c3b7430d145ebedb7248e0b92a86780d14c8c211"
       hash: "blake3:35abf776756f74d1719c04091f45791fe4f1817b4aa3fd82104c72910e756653"
       path: "pkg/blas"
     }
     LockedDep {
       name: "coag.campaign"
       url: "https://github.com/elcoosp/coag.git"
-      version: "0.1.0"
-      ref: "refs/tags/v0.1.1"
-      commit: "de60d4c096b4d5224091556265917881773c158a"
-      hash: "blake3:786635adb7aba32867e9f6c200ef648dd4b4b4e75eba7bd6b8c776934d43096f"
+      version: "0.2.5"
+      ref: "refs/tags/v0.2.5"
+      commit: "2a5559d51956b823c50e85ae7ed5840bb38cbbac"
+      hash: "blake3:719b08a95871f8fa0f73b59b1f081ce8524a332f9407381e3bcec15ae70ef577"
       path: "campaign"
       deps: ["coag.corpus", "coag.cov", "coag.fit", "coag.report", "verify"]
       caps: [.Clock, .Env, .Fs, .Scheduler]
@@ -33,30 +33,31 @@ Lock {
     LockedDep {
       name: "coag.corpus"
       url: "https://github.com/elcoosp/coag.git"
-      version: "0.1.0"
-      ref: "refs/tags/v0.1.1"
-      commit: "de60d4c096b4d5224091556265917881773c158a"
-      hash: "blake3:b3f72dece25d2de3075bd07361e830d0e0ffb29d0ffd7f0f82ca970b1783e8df"
+      version: "0.2.5"
+      ref: "refs/tags/v0.2.5"
+      commit: "2a5559d51956b823c50e85ae7ed5840bb38cbbac"
+      hash: "blake3:df19de2c67de2d25cad3e90437caa7cc8942ea79b2fbb552d4544fcc6d23c56b"
       path: "corpus"
       caps: [.Fs]
     }
     LockedDep {
       name: "coag.cov"
       url: "https://github.com/elcoosp/coag.git"
-      version: "0.1.0"
-      ref: "refs/tags/v0.1.1"
-      commit: "de60d4c096b4d5224091556265917881773c158a"
-      hash: "blake3:657a08b45a469c955c5810259aad4889e632393c2356b59083738eb8d050f2cd"
+      version: "0.2.5"
+      ref: "refs/tags/v0.2.5"
+      commit: "2a5559d51956b823c50e85ae7ed5840bb38cbbac"
+      hash: "blake3:3ee2516ed27e936583ca382fb75c633fb1a88d8481d46f760f11335581f3d69a"
       path: "cov"
-      deps: ["verify"]
+      deps: ["coag.corpus", "verify"]
+      caps: [.Fs]
     }
     LockedDep {
       name: "coag.fit"
       url: "https://github.com/elcoosp/coag.git"
-      version: "0.1.0"
-      ref: "refs/tags/v0.1.1"
-      commit: "de60d4c096b4d5224091556265917881773c158a"
-      hash: "blake3:7b1e67ac69e6b251b0b12413630cf6e6ad80b1ecbb26a00b8517d386494c4761"
+      version: "0.2.5"
+      ref: "refs/tags/v0.2.5"
+      commit: "2a5559d51956b823c50e85ae7ed5840bb38cbbac"
+      hash: "blake3:5234fb5ce95ab4a523268ee81a9b131970281c6359e96d8cf0945522f2fd3e0e"
       path: "fit"
       deps: ["coag.corpus", "coag.cov"]
       caps: [.Fs]
@@ -64,10 +65,10 @@ Lock {
     LockedDep {
       name: "coag.gram"
       url: "https://github.com/elcoosp/coag.git"
-      version: "0.1.0"
-      ref: "refs/tags/v0.1.1"
-      commit: "de60d4c096b4d5224091556265917881773c158a"
-      hash: "blake3:5ea4945ebc0406d7a5a74833a6a7df47b3300d07575e164dbe7840862d99d146"
+      version: "0.2.5"
+      ref: "refs/tags/v0.2.5"
+      commit: "2a5559d51956b823c50e85ae7ed5840bb38cbbac"
+      hash: "blake3:d269f90cb3d0cb23a4609be9655aa94c89d4847f4699bc83cc6f4318651b7ece"
       path: "gram"
       deps: ["coag.campaign", "coag.corpus", "coag.cov"]
       caps: [.Clock, .Env, .Fs, .Scheduler]
@@ -75,20 +76,20 @@ Lock {
     LockedDep {
       name: "coag.report"
       url: "https://github.com/elcoosp/coag.git"
-      version: "0.1.0"
-      ref: "refs/tags/v0.1.1"
-      commit: "de60d4c096b4d5224091556265917881773c158a"
-      hash: "blake3:4d0d300c775bcbb00e5aec0ba98bfa7ae32d0e53964a0df9d18db7a9c6c633e8"
+      version: "0.2.5"
+      ref: "refs/tags/v0.2.5"
+      commit: "2a5559d51956b823c50e85ae7ed5840bb38cbbac"
+      hash: "blake3:e660e61ac16b66cddd24fd5c211acee350e06685159db1fb8ff64a35f0c247f5"
       path: "report"
       caps: [.Fs]
     }
     LockedDep {
       name: "coag.sched"
       url: "https://github.com/elcoosp/coag.git"
-      version: "0.1.0"
-      ref: "refs/tags/v0.1.1"
-      commit: "de60d4c096b4d5224091556265917881773c158a"
-      hash: "blake3:94d3de55092b78b54b39826ff9ad9db820c977aab95dff22b324c525f685cf0e"
+      version: "0.2.5"
+      ref: "refs/tags/v0.2.5"
+      commit: "2a5559d51956b823c50e85ae7ed5840bb38cbbac"
+      hash: "blake3:b82bbba4ceb282aedbe8a7fddfba5a0777e41415dc0cbef96321a0fd0a74405b"
       path: "sched"
       deps: ["verify"]
     }
@@ -96,8 +97,8 @@ Lock {
       name: "decimal"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.0.26"
-      commit: "5e39bf1df33b6f948a10ad29dc8060682bf0233d"
+      ref: "refs/tags/v0.0.28"
+      commit: "c3b7430d145ebedb7248e0b92a86780d14c8c211"
       hash: "blake3:992744add7e6f3988f56de7721a2575f4702796a19ef3696916824eddeaa8969"
       path: "pkg/decimal"
     }
@@ -122,8 +123,8 @@ Lock {
       name: "gguf"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.0.26"
-      commit: "5e39bf1df33b6f948a10ad29dc8060682bf0233d"
+      ref: "refs/tags/v0.0.28"
+      commit: "c3b7430d145ebedb7248e0b92a86780d14c8c211"
       hash: "blake3:be5a3961e92cdbe975502893a5b7a443472dedba0d0f351b0e986223c65a18ed"
       path: "pkg/gguf"
     }
@@ -149,9 +150,9 @@ Lock {
       name: "kmeans"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.0.26"
-      commit: "5e39bf1df33b6f948a10ad29dc8060682bf0233d"
-      hash: "blake3:93d85f9a274aee5e940a50e5eb3420a0f2e72deb92ef43773d7067346339bd73"
+      ref: "refs/tags/v0.0.28"
+      commit: "c3b7430d145ebedb7248e0b92a86780d14c8c211"
+      hash: "blake3:e51b38204dd69402b78f23ec6199839deac57048c616e0fdf79c6dab852c8c83"
       path: "pkg/kmeans"
       caps: [.Scheduler]
     }
@@ -159,8 +160,8 @@ Lock {
       name: "lz4"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      commit: "5e39bf1df33b6f948a10ad29dc8060682bf0233d"
-      hash: "blake3:6d27a048483cf7a8c676885c24400c9ccb2d09cab6000352267f04c3ec666c4f"
+      commit: "c3b7430d145ebedb7248e0b92a86780d14c8c211"
+      hash: "blake3:86c47c4816531f9432cbe6f105aa520f59c1a99865b19c42318f41d57abf9533"
       path: "pkg/lz4"
     }
     LockedDep {
@@ -175,9 +176,9 @@ Lock {
       name: "verify"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.0.26"
-      commit: "5e39bf1df33b6f948a10ad29dc8060682bf0233d"
-      hash: "blake3:d25cf4bb535f147a3b9029e4cf117ea87a2aa94edfaf9d0b1d82c877823243f1"
+      ref: "refs/tags/v0.0.28"
+      commit: "c3b7430d145ebedb7248e0b92a86780d14c8c211"
+      hash: "blake3:11a28cbf2cb3c2915410378eaa02fb52e521b58189988a679ef5468294e0ca1f"
       path: "pkg/verify"
     }
   ]

@@ -8,7 +8,7 @@
     <a href="https://github.com/elcoosp/trabecule/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/elcoosp/trabecule/ci.yml?style=flat-square&label=ci" alt="CI status"/></a>
     <a href="https://github.com/elcoosp/trabecule/releases/latest"><img src="https://img.shields.io/github/v/release/elcoosp/trabecule?style=flat-square" alt="Latest release"/></a>
     <a href="LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue?style=flat-square" alt="License: MIT OR Apache-2.0"/></a>
-    <a href="package.blood"><img src="https://img.shields.io/badge/blood-0.0.26-B3122E?style=flat-square" alt="Blood toolchain 0.0.26"/></a>
+    <a href="package.blood"><img src="https://img.shields.io/badge/blood-0.0.28-B3122E?style=flat-square" alt="Blood toolchain 0.0.28"/></a>
     <a href="docs/STATUS.md"><img src="https://img.shields.io/badge/tests-156%20passing-brightgreen?style=flat-square" alt="156 tests passing"/></a>
     <a href="docs/CLAIMS.md"><img src="https://img.shields.io/badge/unsafe-0-brightgreen?style=flat-square" alt="Zero unsafe"/></a>
     <a href="docs/CLAIMS.md"><img src="https://img.shields.io/badge/proof-Proof.Proved-B3122E?style=flat-square" alt="Proof.Proved"/></a>
@@ -25,7 +25,7 @@
 
 ## Quickstart
 
-Requires Blood 0.0.26 and Clang 16+. Add the package to `package.blood`:
+Requires Blood 0.0.28 and Clang 16+. Add the package to `package.blood`:
 
 ```blood
 Package {
@@ -178,7 +178,7 @@ TRABECULE_SIFT_DIR=/tmp/siftsmall blood test bench/sift_tests.blood -k sift --sh
 
 ## Benchmarks
 
-Measured on a Mac mini (macOS arm64), Blood 0.0.26, native engine, `blas.Ref` distances. Every number below comes from a file in [`bench/`](bench/) with its commands and parameters.
+Measured on a Mac mini (macOS arm64), Blood 0.0.28, native engine, `blas.Ref` distances. Every number below comes from a file in [`bench/`](bench/) with its commands and parameters.
 
 Real **siftsmall** (10,000 x 128, L2, `M=16`, `efConstruction=200`, 100 queries, `k=10`) — [bench/sift.md](bench/sift.md):
 
@@ -235,7 +235,7 @@ Coverage is the `(edges, edge_buckets)` pair in the ledger, ratcheted with `coag
 in coag v0.1.0 so those paths cannot be campaign targets yet (finding reported to coag); they stay
 covered by `tests/pq_tests.blood` and `tests/ivf_tests.blood`.
 
-Last runs (2026-12-27, Blood 0.0.26): CI gate 3 x 512 execs, 0 failures, ratchet `Pass`;
+Last runs (2026-12-27, Blood 0.0.28): CI gate 3 x 512 execs, 0 failures, ratchet `Pass`;
 20,000-exec swarm campaigns on `hnsw` (seeds 1001, 2002, 5005), `scalar8` (seed 3003) and
 `decode` (seed 4004), 0 failures after fixes. Findings from the campaigns (details in
 `docs/HARDENING.md`): the snapshot now persists `Config.kernel` (reserved header byte,
@@ -260,10 +260,10 @@ Choose hnswlib or usearch if throughput is the only axis today. Choose trabecule
 ## Status
 
 > [!IMPORTANT]
-> Pre-alpha (`0.7.8`). The API has not stabilised before 1.0; no back-compat layers are kept. Not production-ready.
+> Pre-alpha (`0.7.9`). The API has not stabilised before 1.0; no back-compat layers are kept. Not production-ready.
 
 - Tests: 156 passing (`blood test`), `blood check` clean, `blood lint .` 0 findings.
-- Measured on macOS arm64 (Mac mini) with Blood 0.0.26 and re-verified on 0.0.25. CI runs on macOS 15 and Ubuntu 24.04 (`.github/workflows/ci.yml`); the latest `main` run is green on both legs, and `tests/goldens_tests.blood` produces identical digests on Linux x86_64 under Docker ([bench/ci.md](bench/ci.md), [goldens/README.md](goldens/README.md)).
+- Measured on macOS arm64 (Mac mini) with Blood 0.0.28 and re-verified on 0.0.25. CI runs on macOS 15 and Ubuntu 24.04 (`.github/workflows/ci.yml`); the latest `main` run is green on both legs, and `tests/goldens_tests.blood` produces identical digests on Linux x86_64 under Docker ([bench/ci.md](bench/ci.md), [goldens/README.md](goldens/README.md)).
 - Not measured yet: full SIFT1M (prefixes are), QPS parity with C++ single-thread libraries (about 7x away), and parallel build inside a single index (sharding is measured instead). Each is listed as open in [CLAIMS.md](docs/CLAIMS.md), never claimed.
 - `pkg/verify` proofs cover the 3-node link-rule model; full-size graphs are gated by `Hnsw.validate()` plus recall measurements.
 
