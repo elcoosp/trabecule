@@ -3,6 +3,23 @@
 All notable changes to trabecule are documented here. Versions follow tags on `main`;
 the package is pre-1.0 and keeps no back-compat layers.
 
+## [0.7.9] — 2026-12-30
+
+### Changed
+- Upgraded to Blood 0.0.28; coag repinned to v0.2.5 (0.0.28-compatible, cov Fs cap, runtime
+  shift trap fixed). Gate 156/156, lint 0.
+
+## [0.7.8] — 2026-12-29
+
+### Added
+- Filtered cosine SIMD search now uses the cached inverse-norm path; regression tests for
+  filtered-cosine exact parity and non-finite/overflow norm fallback.
+
+### Fixed
+- `cos_cached` falls back to `distance_simd(.Cosine, ...)` when a norm is non-finite or a dot
+  overflows, restoring the `+inf` total-order contract for infinite/overflowing vectors
+  (defect caught by blind review).
+
 ## [0.7.7] — 2026-12-29
 
 ### Added
