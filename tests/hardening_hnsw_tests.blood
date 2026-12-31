@@ -277,3 +277,27 @@ test "cosine norm cache falls back for overflowing or non-finite norms" {
     assert hb.len() == 1u64
     assert std.f32.is_finite(hb[0].score) || hb[0].score == std.f32.INFINITY
 }
+
+test "randomized graphs across metrics and kernels validate after maintenance" {
+    let dim: u64 = 8u64
+    for msel in 0..3u64 {
+        for ksel in 0..2u64 {
+            let metric: Metric = if msel == 0u64 { .L2 } else if msel == 1u64 { .Ip } else { .Cosine }
+            let kernel: Kernel = if ksel == 0u64 { .Simd } else { .Blas }
+            let idx = Hnsw.new(Config { dim: dim, metric: metric, kernel: kernel, m: 4u64, ef_construction: 24u64, seed: 100u64 + msel * 7u64 + ksel })?
+            let state: u64 = 0x9e3779b97f4a7c15u64 + msel * 13u64 + ksel
+            for i in 0..48u64 {
+                let r = lcg(state)
+                state = r
+                let v = hgen(r, dim)
+                idx.insert(i, v.view_of())?
+                if i % 8u64 == 7u64 { assert idx.validate().ok() }
+            }
+            for i in 0..12u64 { idx.remove(i * 2u64) }
+            assert idx.validate().ok()
+            let q = hgen(4242u64 + msel, dim)
+            let hits = idx.search(q.view_of(), 5u64, 32u64)?
+            assert hits.len() == 5u64
+        }
+    }
+}

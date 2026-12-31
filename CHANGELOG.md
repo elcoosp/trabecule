@@ -3,6 +3,11 @@
 All notable changes to trabecule are documented here. Versions follow tags on `main`;
 the package is pre-1.0 and keeps no back-compat layers.
 
+## [0.7.17] — 2027-01-01
+
+### Added
+- Randomized 48-node maintenance validation across all metrics and both kernels; 161/161 tests.
+
 ## [0.7.16] — 2026-12-31
 
 ### Changed

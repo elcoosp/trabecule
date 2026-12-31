@@ -8,7 +8,7 @@ statement = "HNSW layer-0 degree <= 2M, upper-layer degree <= M, entry at max_le
 tier = "T2"
 target = "T0"
 mechanism = "runtime Hnsw.validate() on insert/remove + pkg/verify exhaustive 3/4-node link-rule model"
-artifact = "tests/hnsw_tests.blood; tests/verify_model_tests.blood"
+artifact = "tests/hnsw_tests.blood; tests/hardening_hnsw_tests.blood; tests/verify_model_tests.blood"
 gate = "G2"
 status = "enforced"
 justification = ""
