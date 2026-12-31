@@ -3,8 +3,8 @@
 /// `pkg/verify`, vectors and links live in flat SoA buffers (no GC, zero `unsafe`).
 Package {
     name: "trabecule"
-    version: "0.7.15"
-    toolchain: "0.0.28"
+    version: "0.7.16"
+    toolchain: "0.0.29"
     deps: [
         Dep { name: "blas", source: .Blood }
         Dep { name: "kmeans", source: .Blood, caps: [.Scheduler] }
@@ -19,7 +19,7 @@ Package {
         Dep { name: "coag.sched", source: .Git { url: "https://github.com/elcoosp/coag.git", tag: "v0.2.5", path: "sched" } }
         Dep { name: "fibrine.text", source: .Git { url: "https://github.com/elcoosp/fibrine.git", rev: "9eb301877375bc51ee38c058022b820da106318a", path: "fibrine.text" } }
         Dep { name: "thrombin", source: .Git { url: "https://github.com/elcoosp/thrombin.git", rev: "e6aa58084276946a64e0f32dcc9aa3e4a2437c47", path: "thrombin" } }
-        Dep { name: "glotte", source: .Git { url: "https://github.com/elcoosp/glotte.git", tag: "v0.4.0", path: "glotte" } }
+        Dep { name: "glotte", source: .Git { url: "https://github.com/elcoosp/glotte.git", tag: "v0.9.1", path: "glotte" } }
         Dep { name: "verify", source: .Blood }
     ]
     test_deps: []

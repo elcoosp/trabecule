@@ -3,6 +3,12 @@
 All notable changes to trabecule are documented here. Versions follow tags on `main`;
 the package is pre-1.0 and keeps no back-compat layers.
 
+## [0.7.16] — 2026-12-31
+
+### Changed
+- Migrated to Blood 0.0.29; glotte repinned to v0.9.1 (checked_mul migration), arrow Array
+  constructors moved to `from_slice<T>`. Gate 160/160, lint 0.
+
 ## [0.7.15] — 2026-12-31
 
 ### Added

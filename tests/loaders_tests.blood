@@ -113,14 +113,14 @@ test "loader arrow_vectors refuses missing column, bad dtype, wrong layout and m
     assert (try arrow_vectors(bytes.view_of(), "nope")) is .Err(.ColumnNotFound)
     let junk: [u8; 4] = [9u8, 8u8, 7u8, 6u8]
     assert (try arrow_vectors(junk, "vec")) is .Err(.BadArrow)
-    let prim = arrow.Array.from_i32s([1, 2, 3])
+    let prim = arrow.Array.from_slice<i32>([1, 2, 3])
     let ps = arrow.Schema.new([arrow.Field.new("vec", .Int32, false)])
     let pb = arrow.RecordBatch.new(ps.clone(), [move prim])?
     let pbytes = arrow.write_file(ps, [move pb])?
     assert (try arrow_vectors(pbytes.view_of(), "vec")) is .Err(.UnsupportedLayout)
     let fs_item = arrow.Field.new("item", .Float64, false)
     let fsl64 = arrow.Array.FixedSizeList(
-        arrow.FixedSizeListArray.from_parts(fs_item.clone(), 1, arrow.Array.from_f64s([1.0, 2.0]), arrow.NullBuffer.none(2u64), 0u64, 2u64)?
+        arrow.FixedSizeListArray.from_parts(fs_item.clone(), 1, arrow.Array.from_slice<f64>([1.0, 2.0]), arrow.NullBuffer.none(2u64), 0u64, 2u64)?
     )
     let dt64: arrow.DataType = .FixedSizeList { item: Box.new(arrow.Field.new("item", .Float64, false)), list_size: 1 }
     let s64 = arrow.Schema.new([arrow.Field.new("vec", move dt64, false)])

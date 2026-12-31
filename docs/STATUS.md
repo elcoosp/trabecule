@@ -1,8 +1,8 @@
 ---
 project: trabecule
-version: 0.7.15
+version: 0.7.16
 updated: 2026-12-28
-toolchain: 0.0.28
+toolchain: 0.0.29
 overall: partial
 milestones:
   - id: W0
