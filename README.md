@@ -260,7 +260,7 @@ Choose hnswlib or usearch if throughput is the only axis today. Choose trabecule
 ## Status
 
 > [!IMPORTANT]
-> Pre-alpha (`0.7.11`). The API has not stabilised before 1.0; no back-compat layers are kept. Not production-ready.
+> Pre-alpha (`0.7.12`). The API has not stabilised before 1.0; no back-compat layers are kept. Not production-ready.
 
 - Tests: 158 passing (`blood test`), `blood check` clean, `blood lint .` 0 findings.
 - Measured on macOS arm64 (Mac mini) with Blood 0.0.28 and re-verified on 0.0.25. CI runs on macOS 15 and Ubuntu 24.04 (`.github/workflows/ci.yml`); the latest `main` run is green on both legs, and `tests/goldens_tests.blood` produces identical digests on Linux x86_64 under Docker ([bench/ci.md](bench/ci.md), [goldens/README.md](goldens/README.md)).

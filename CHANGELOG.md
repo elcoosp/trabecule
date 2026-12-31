@@ -3,6 +3,11 @@
 All notable changes to trabecule are documented here. Versions follow tags on `main`;
 the package is pre-1.0 and keeps no back-compat layers.
 
+## [0.7.12] — 2026-12-31
+
+### Changed
+- Closed the snapshot crash-prefix proof sheet for the single-write save path; PROOF_HOLES updated.
+
 ## [0.7.11] — 2026-12-31
 
 ### Added

@@ -1,6 +1,6 @@
 ---
 project: trabecule
-version: 0.7.11
+version: 0.7.12
 updated: 2026-12-28
 toolchain: 0.0.28
 overall: partial
