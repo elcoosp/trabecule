@@ -3,6 +3,11 @@
 All notable changes to trabecule are documented here. Versions follow tags on `main`;
 the package is pre-1.0 and keeps no back-compat layers.
 
+## [0.7.11] — 2026-12-31
+
+### Added
+- Exhaustive small-domain SIMD≡BLAS test across dimensions 1..64 and all metrics (TRAB-12). 158/158 tests.
+
 ## [0.7.10] — 2026-12-31
 
 ### Added

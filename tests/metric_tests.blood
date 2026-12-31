@@ -59,3 +59,23 @@ test "dimension mismatch is refused, not read past the end" {
         assert r.is_err()
     }
 }
+
+test "exhaustive small-domain dims 1..64: simd matches blas for all metrics" {
+    provide { blas.Ref } {
+        for dim in 1..65u64 {
+            let x: Vec<f32> = Vec.with_capacity(dim)
+            let y: Vec<f32> = Vec.with_capacity(dim)
+            for i in 0..dim {
+                let f = i.to_f32()
+                x.push((f * 0.37f32 + 0.11f32).sin() + 0.25f32)
+                y.push((f * 0.23f32 + 0.7f32).cos() - 0.125f32)
+            }
+            for msel in 0..3u64 {
+                let m: Metric = if msel == 0u64 { .L2 } else if msel == 1u64 { .Ip } else { .Cosine }
+                let a = distance(m, x.view_of(), y.view_of()) ?? 1.0e30f32
+                let b = distance_simd(m, x.view_of(), y.view_of())
+                assert (a - b).abs() <= 0.001f32
+            }
+        }
+    }
+}

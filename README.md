@@ -9,7 +9,7 @@
     <a href="https://github.com/elcoosp/trabecule/releases/latest"><img src="https://img.shields.io/github/v/release/elcoosp/trabecule?style=flat-square" alt="Latest release"/></a>
     <a href="LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue?style=flat-square" alt="License: MIT OR Apache-2.0"/></a>
     <a href="package.blood"><img src="https://img.shields.io/badge/blood-0.0.28-B3122E?style=flat-square" alt="Blood toolchain 0.0.28"/></a>
-    <a href="docs/STATUS.md"><img src="https://img.shields.io/badge/tests-157%20passing-brightgreen?style=flat-square" alt="157 tests passing"/></a>
+    <a href="docs/STATUS.md"><img src="https://img.shields.io/badge/tests-158%20passing-brightgreen?style=flat-square" alt="158 tests passing"/></a>
     <a href="docs/CLAIMS.md"><img src="https://img.shields.io/badge/unsafe-0-brightgreen?style=flat-square" alt="Zero unsafe"/></a>
     <a href="docs/CLAIMS.md"><img src="https://img.shields.io/badge/proof-Proof.Proved-B3122E?style=flat-square" alt="Proof.Proved"/></a>
   </p>
@@ -169,7 +169,7 @@ into `thrombin.Report.from<HnswError>(err)` and render it with the standard hand
 ### Datasets and benchmarks
 
 ```sh
-blood test                              # 157 tests
+blood test                              # 158 tests
 blood run main                          # bench/run.blood: writes bench/ledger.jsonl
 TRABECULE_SIFT_DIR=/tmp/siftsmall blood test bench/sift_tests.blood -k sift --show-output
 ```
@@ -260,9 +260,9 @@ Choose hnswlib or usearch if throughput is the only axis today. Choose trabecule
 ## Status
 
 > [!IMPORTANT]
-> Pre-alpha (`0.7.10`). The API has not stabilised before 1.0; no back-compat layers are kept. Not production-ready.
+> Pre-alpha (`0.7.11`). The API has not stabilised before 1.0; no back-compat layers are kept. Not production-ready.
 
-- Tests: 157 passing (`blood test`), `blood check` clean, `blood lint .` 0 findings.
+- Tests: 158 passing (`blood test`), `blood check` clean, `blood lint .` 0 findings.
 - Measured on macOS arm64 (Mac mini) with Blood 0.0.28 and re-verified on 0.0.25. CI runs on macOS 15 and Ubuntu 24.04 (`.github/workflows/ci.yml`); the latest `main` run is green on both legs, and `tests/goldens_tests.blood` produces identical digests on Linux x86_64 under Docker ([bench/ci.md](bench/ci.md), [goldens/README.md](goldens/README.md)).
 - Not measured yet: full SIFT1M (prefixes are), QPS parity with C++ single-thread libraries (about 7x away), and parallel build inside a single index (sharding is measured instead). Each is listed as open in [CLAIMS.md](docs/CLAIMS.md), never claimed.
 - `pkg/verify` proofs cover the 3-node link-rule model; full-size graphs are gated by `Hnsw.validate()` plus recall measurements.
