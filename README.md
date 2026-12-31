@@ -273,6 +273,7 @@ Questions and bug reports: open an issue on [GitHub](https://github.com/elcoosp/
 
 - [ARCHITECTURE.md](docs/ARCHITECTURE.md) — module map, HNSW internals, snapshot format, verification strategy.
 - [CLAIMS.md](docs/CLAIMS.md) — every claim with its evidence, and the open list.
+- [SPEC.md](SPEC.md) · [inv.toml](inv.toml) · [PROOF_HOLES.md](PROOF_HOLES.md) — frozen semantics and the tiered invariant registry.
 - [STATUS.md](docs/STATUS.md) — milestone ratchet and gate evidence.
 - [ROADMAP.md](docs/ROADMAP.md) — W0..W7 with gates.
 - [bench/](bench/) — ledgers for siftsmall, the SIFT1M prefix, the hnswlib/USearch differential, the SIMD kernel and QPS round 2, insert performance, sharding, OPQ and the JSONL recall ledger.

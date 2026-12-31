@@ -1,0 +1,124 @@
+# trabecule invariant registry — proof-first doctrine.
+# tier is current enforcement; target is the ratchet goal. Only lowering is allowed.
+# Every public API surface must map to at least one invariant.
+
+[[inv]]
+id = "TRAB-01"
+statement = "HNSW layer-0 degree <= 2M, upper-layer degree <= M, entry at max_level, every live node reachable."
+tier = "T2"
+target = "T0"
+mechanism = "runtime Hnsw.validate() on insert/remove + pkg/verify exhaustive 3/4-node link-rule model"
+artifact = "tests/hnsw_tests.blood; tests/verify_model_tests.blood"
+gate = "G2"
+status = "enforced"
+justification = ""
+
+[[inv]]
+id = "TRAB-02"
+statement = "Every distance and every returned hit has a total order; NaN canonicalises to +inf."
+tier = "T1"
+target = "T0"
+mechanism = "total_d canonicalisation in every metric path + hand/fuzz numeric tests"
+artifact = "tests/metric_tests.blood; tests/harden_numeric_tests.blood"
+gate = "G1"
+status = "enforced"
+justification = ""
+
+[[inv]]
+id = "TRAB-03"
+statement = "A warm search allocates zero heap bytes."
+tier = "T0"
+target = "T0"
+mechanism = "@budget(max_heap_allocs: 0) on search_into/search_with_scratch"
+artifact = "tests/harden_alloc_tests.blood"
+gate = "G0"
+status = "enforced"
+justification = ""
+
+[[inv]]
+id = "TRAB-04"
+statement = "Snapshot encode/decode is byte-identical; corrupted or hostile bytes produce typed errors before allocation."
+tier = "T2"
+target = "T0"
+mechanism = "length/row-size/header checks + BLAKE3 digest + harden_format 2000-buffer corpus"
+artifact = "tests/store_tests.blood; tests/harden_format_tests.blood; goldens/"
+gate = "G2"
+status = "enforced"
+justification = ""
+
+[[inv]]
+id = "TRAB-05"
+statement = "Untrusted snapshot, fvecs/ivecs, GGUF and Arrow bytes never trap; every reader is total into its declared error surface."
+tier = "T2"
+target = "T0"
+mechanism = "checked decoders + 2000 deterministic hostile buffers + coag DecodeTarget campaigns"
+artifact = "tests/harden_format_tests.blood; src/coag_targets.blood; ledger/trabecule-decode.jsonl"
+gate = "G2"
+status = "enforced"
+justification = ""
+
+[[inv]]
+id = "TRAB-06"
+statement = "Cached cosine inverse-norm fast path equals distance_simd(.Cosine, ...) for finite, zero-norm, infinite and overflowing inputs."
+tier = "T1"
+target = "T0"
+mechanism = "cos_cached fallback to distance_simd on non-finite norms/dot + filtered parity tests"
+artifact = "tests/filter_tests.blood; tests/hardening_hnsw_tests.blood; bench/abba_tests.blood"
+gate = "G1"
+status = "enforced"
+justification = ""
+
+[[inv]]
+id = "TRAB-07"
+statement = "Filtered search returns only allowed live ids, ordered by distance and matching the exact filtered scan at ef >= n."
+tier = "T2"
+target = "T0"
+mechanism = "predicate-aware beam search + exact filtered oracle regression"
+artifact = "tests/filter_tests.blood"
+gate = "G2"
+status = "enforced"
+justification = ""
+
+[[inv]]
+id = "TRAB-08"
+statement = "SQ8 accessors are checked; codecs are deterministic per seed; PQ/IVF rerank and nprobe==nlist reproduce exact ranking."
+tier = "T4"
+target = "T2"
+mechanism = "small-domain codec tests + seeded campaigns; no exhaustive bitvector proof yet"
+artifact = "tests/quant_tests.blood; tests/pq_tests.blood; tests/ivf_tests.blood"
+gate = "G4"
+status = "modeled"
+justification = "Float/CBOR-style decoder equivalence needs a bit-level reference model; current evidence is bounded fixtures and fuzz campaigns pending T2 exhaustive small-domain proof."
+
+[[inv]]
+id = "TRAB-09"
+statement = "The library contains zero unsafe, zero FFI and no shared mutable state outside blood ownership."
+tier = "T0"
+target = "T0"
+mechanism = "Blood ownership + package manifest has no FFI deps/caps + lint"
+artifact = "package.blood; blood lint"
+gate = "G0"
+status = "enforced"
+justification = ""
+
+[[inv]]
+id = "TRAB-10"
+statement = "Cross-host goldens (distances bits, TRAB snapshot, SQ8/PQ codes, BLAKE3) are identical on macOS arm64 and Linux x86_64."
+tier = "T4"
+target = "T2"
+mechanism = "committed golden digests + Docker x86_64 run"
+artifact = "tests/goldens_tests.blood; goldens/; bench/ci.md"
+gate = "G4"
+status = "modeled"
+justification = "Cross-platform float bit identity depends on the host toolchain; goldens are an external conformance residue rather than a kernel proof."
+
+[[inv]]
+id = "TRAB-11"
+statement = "Sharded build/index and batch search return byte-identical hits to the single-index path on the same corpus."
+tier = "T4"
+target = "T2"
+mechanism = "seed-deterministic tests + batch suite"
+artifact = "tests/batch_tests.blood; tests/shard_tests.blood"
+gate = "G4"
+status = "modeled"
+justification = "Requires explicit race/interleaving model of std.tasks.Tasks; current evidence is seeded equality tests and runtime task scheduling."

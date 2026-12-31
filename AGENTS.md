@@ -6,6 +6,9 @@
 - [`docs/ROADMAP.md`](docs/ROADMAP.md) — milestones W0..W7 with machine-readable front matter and gates.
 - [`docs/STATUS.md`](docs/STATUS.md) — ratchet: what is done/partial/todo with recorded evidence.
 - [`docs/CLAIMS.md`](docs/CLAIMS.md) — every claim with its evidence; open items are listed, never claimed.
+- [`SPEC.md`](SPEC.md) — frozen observable semantics.
+- [`inv.toml`](inv.toml) — invariant registry with tiers and gate evidence.
+- [`PROOF_HOLES.md`](PROOF_HOLES.md) — open proof obligations (the honest boundary).
 
 ## The 5 useful commands
 

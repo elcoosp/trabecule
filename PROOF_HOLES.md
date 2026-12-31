@@ -1,0 +1,14 @@
+# Proof holes — trabecule
+
+Known obligations not yet discharged at the target tier. This file is the honest boundary of
+the registry in `inv.toml`; it is updated whenever a hole is closed or a new one is found.
+
+| Sheet | Invariant | Current | Target | Why open |
+| --- | --- | --- | --- | --- |
+| PQ/SQ8 codec equivalence | TRAB-08 | T4 tests + coag campaigns | T2 exhaustive small-domain / bitvector | The float reference model for quantized distances is still a bounded-fixture oracle; a bit-level SMT model is not written. |
+| Cross-host float goldens | TRAB-10 | T4 golden digests | T2 translation validation | Identity depends on the host toolchain; goldens catch drift but do not prove the kernel. |
+| Sharded/batch equivalence | TRAB-11 | T4 seed equality tests | T2 `std.sim` schedule enumeration | `std.tasks.Tasks` interleavings are sampled by runtime tests, not exhaustively enumerated. |
+| Full-size graph invariants | TRAB-01 | T2 runtime `validate()` + 3/4-node `pkg/verify` model | T3 full graph lemma | The link-rule proof covers the abstract 3/4-node model, not arbitrary graph sizes. |
+| Snapshot crash atomicity | TRAB-04 | T2 checksum checks + byte round-trip | T2 crash-prefix model | `to_bytes`/`from_bytes` validates complete bytes; partial-write crash prefixes over MemFs are not yet enumerated. |
+
+No unsafe, FFI or secret handling exists in this library, so those sheets are not applicable.

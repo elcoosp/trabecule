@@ -101,6 +101,7 @@ blood run main                                             # bench/run.blood, wr
 | QPS round 2 | `bench/qps.md` Round 2 | +1.20x-1.28x sequential, batch 29,249 QPS at ef 40 (10 workers) |
 | verify 4-node | `blood test verify_model_tests.blood` | Proved on 41 / 64 states, 3 mutants Caught |
 | SLO | `blood test slo_tests.blood` | gates in slo.toml parse and evaluate |
+| invariant registry | `inv.toml` | 11 invariants mapped to tiers/evidence; open sheets in PROOF_HOLES.md |
 
 ## Handoff log
 
