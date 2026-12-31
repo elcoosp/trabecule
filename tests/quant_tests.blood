@@ -64,3 +64,33 @@ test "rerank on SQ8 candidates recovers the exact top-10" {
     }
     assert hits.to_f64() / 10.0f64 >= 0.9f64
 }
+
+test "SQ8 approx_l2 matches the scalar dequantization reference on dims 1..16" {
+    for dim in 1..17u64 {
+        let rows: u64 = 4u64
+        let data: Vec<f32> = Vec.with_capacity(rows * dim)
+        for r in 0..rows {
+            for d in 0..dim {
+                data.push(((r * 17u64 + d * 7u64) % 23u64).to_f32() * 0.13f32 - 0.6f32)
+            }
+        }
+        let sq = Scalar8.fit(data.view_of(), rows, dim)?
+        let qc: Vec<i8> = Vec.with_capacity(dim)
+        for d in 0..dim {
+            qc.push(if d % 3u64 == 0u64 { -128i8 } else if d % 3u64 == 1u64 { 127i8 } else { 7i8 })
+        }
+        let mins = sq.mins()
+        let scales = sq.scales()
+        for r in 0..rows {
+            let ref: f32 = 0.0f32
+            for d in 0..dim {
+                let c = sq.code(r, d) ?? 0i8
+                let diff = (c.to_f32() - qc[d].to_f32()) * scales[d]
+                ref += diff * diff
+            }
+            let got = sq.approx_l2(r, qc.view_of())?
+            assert (got - ref).abs() <= 0.0001f32 * (1.0f32 + ref)
+        }
+        let _ = mins
+    }
+}

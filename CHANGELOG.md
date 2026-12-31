@@ -3,6 +3,11 @@
 All notable changes to trabecule are documented here. Versions follow tags on `main`;
 the package is pre-1.0 and keeps no back-compat layers.
 
+## [0.7.13] — 2026-12-31
+
+### Added
+- SQ8 scalar dequantization reference check over dimensions 1..16 and extreme codes; 159/159 tests.
+
 ## [0.7.12] — 2026-12-31
 
 ### Changed
