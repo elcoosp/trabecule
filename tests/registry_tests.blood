@@ -1,0 +1,13 @@
+/// Proof-first registry gate: the invariant registry must exist and stay populated.
+namespace trabecule
+
+test "invariant registry is present and populated" {
+    provide { std.sys.SystemFs } {
+        let text = std.sys.Fs.read_text("inv.toml") ?? ""
+        assert text.len() > 2000u64
+        let spec = std.sys.Fs.read_text("SPEC.md") ?? ""
+        assert spec.len() > 500u64
+        let holes = std.sys.Fs.read_text("PROOF_HOLES.md") ?? ""
+        assert holes.len() > 200u64
+    }
+}

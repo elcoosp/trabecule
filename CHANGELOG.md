@@ -3,6 +3,11 @@
 All notable changes to trabecule are documented here. Versions follow tags on `main`;
 the package is pre-1.0 and keeps no back-compat layers.
 
+## [0.7.18] — 2027-01-01
+
+### Added
+- Registry presence gate for SPEC.md, inv.toml and PROOF_HOLES.md; 162/162 tests.
+
 ## [0.7.17] — 2027-01-01
 
 ### Added
