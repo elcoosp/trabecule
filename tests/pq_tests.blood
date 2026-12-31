@@ -552,3 +552,32 @@ test "opq refined beats pq on a non-isotropic split corpus" {
         assert rr_ref >= rr_pq
     }
 }
+
+test "PQ ADC matches squared L2 to the decoded codebook vector across small dims" {
+    provide { std.tasks.PoolTasks } {
+        for dim in 2..9u64 {
+            for sub in 1..=2u64 {
+                if dim % sub != 0u64 { continue }
+                let rows: u64 = 16u64
+                let data = pq_matrix(rows, dim, 300u64 + dim)
+                let pq = Pq.fit_seeded(data.view_of(), rows, dim, sub, 2u64, 7u64)?
+                let q = pq_vec(777u64 + dim, dim)
+                let table = Vec.with_capacity(sub * 4u64)
+                pq.build_table(q.view_of(), mut table)?
+                let decoded = Vec.with_capacity(dim)
+                for r in 0..rows {
+                    decoded.clear()
+                    for s in 0..sub {
+                        let c = pq.code(r, s) ?? 0u8
+                        if pq.codebook(s, c.to_u64()) is .Some(cb) {
+                            for x in cb { decoded.push(x) }
+                        }
+                    }
+                    let want = l2_sq_simd(q.view_of(), decoded.view_of())
+                    let got = pq.approx_l2(r, table.view_of())
+                    assert (got - want).abs() <= 0.0001f32 * (1.0f32 + want)
+                }
+            }
+        }
+    }
+}

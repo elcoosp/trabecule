@@ -3,6 +3,11 @@
 All notable changes to trabecule are documented here. Versions follow tags on `main`;
 the package is pre-1.0 and keeps no back-compat layers.
 
+## [0.7.15] — 2026-12-31
+
+### Added
+- PQ ADC reference check against codebook-decoded squared L2 across small dims/subspaces; 160/160 tests.
+
 ## [0.7.14] — 2026-12-31
 
 ### Changed
