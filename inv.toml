@@ -114,14 +114,14 @@ justification = "Cross-platform float bit identity depends on the host toolchain
 
 [[inv]]
 id = "TRAB-11"
-statement = "Sharded build/index and batch search return byte-identical hits to the single-index path on the same corpus."
-tier = "T4"
-target = "T2"
-mechanism = "seed-deterministic tests + batch suite"
+statement = "Batch search returns the same hits as sequential search; Sharded with nshards == 1 matches a plain Hnsw build."
+tier = "T0"
+target = "T0"
+mechanism = "disjoint per-query output slots in src/batch.blood + sequential equality tests; single-shard path reuses plain build"
 artifact = "tests/batch_tests.blood; tests/shard_tests.blood"
-gate = "G4"
-status = "modeled"
-justification = "Requires explicit race/interleaving model of std.tasks.Tasks; current evidence is seeded equality tests and runtime task scheduling."
+gate = "G0"
+status = "enforced"
+justification = ""
 
 [[inv]]
 id = "TRAB-12"

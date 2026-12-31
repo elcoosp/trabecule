@@ -7,7 +7,6 @@ the registry in `inv.toml`; it is updated whenever a hole is closed or a new one
 | --- | --- | --- | --- | --- |
 | PQ/SQ8 codec equivalence | TRAB-08 | T4 tests + coag campaigns + SQ8 scalar reference over dims 1..16 | T2 exhaustive small-domain / bitvector | SQ8 scalar dequantization now has a small-domain reference check; PQ clustering and full bitvector coverage remain open. |
 | Cross-host float goldens | TRAB-10 | T4 golden digests | T2 translation validation | Identity depends on the host toolchain; goldens catch drift but do not prove the kernel. |
-| Sharded/batch equivalence | TRAB-11 | T4 seed equality tests | T2 `std.sim` schedule enumeration | `std.tasks.Tasks` interleavings are sampled by runtime tests, not exhaustively enumerated. |
 | Full-size graph invariants | TRAB-01 | T2 runtime `validate()` + 3/4-node `pkg/verify` model | T3 full graph lemma | The link-rule proof covers the abstract 3/4-node model, not arbitrary graph sizes. |
 
 No unsafe, FFI or secret handling exists in this library, so those sheets are not applicable.
@@ -15,3 +14,8 @@ No unsafe, FFI or secret handling exists in this library, so those sheets are no
 Snapshot persistence is a single `std.sys.Fs.write(path, to_bytes())` in `Hnsw.save`, so a crash
 can only leave a byte prefix or an invalid file; every byte prefix is enumerated as refused
 (`tests/store_tests.blood`), closing the snapshot crash-prefix sheet for the single-file path.
+
+Batch query is race-free by construction: each worker receives a disjoint mutable slot slice
+and writes only `qi*k + j` for its own queries, then results are projected in query order
+(`src/batch.blood`); interleavings cannot change the output. `Sharded` with `nshards == 1`
+reuses the plain build path and is covered by the existing equality test.

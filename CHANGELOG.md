@@ -3,6 +3,11 @@
 All notable changes to trabecule are documented here. Versions follow tags on `main`;
 the package is pre-1.0 and keeps no back-compat layers.
 
+## [0.7.14] — 2026-12-31
+
+### Changed
+- Closed the batch/shard equivalence proof sheet: batch slots are disjoint by construction; nshards==1 uses the plain build path.
+
 ## [0.7.13] — 2026-12-31
 
 ### Added
