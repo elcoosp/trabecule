@@ -3,6 +3,12 @@
 All notable changes to trabecule are documented here. Versions follow tags on `main`;
 the package is pre-1.0 and keeps no back-compat layers.
 
+## [0.7.10] — 2026-12-31
+
+### Added
+- Exhaustive byte-prefix refusal test for `Hnsw.from_bytes` (crash-prefix proof sheet), plus
+  `inv.toml` / `PROOF_HOLES.md` registry. 157/157 tests.
+
 ## [0.7.9] — 2026-12-30
 
 ### Changed
